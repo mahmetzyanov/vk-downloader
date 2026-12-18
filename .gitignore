@@ -23,6 +23,7 @@ htmlcov/
 cookies.txt
 *.cookies.txt
 cookies*.json
+history.sqlite3*
 
 # Загруженные видео и аудиодорожки
 /downloads/

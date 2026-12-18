@@ -9,6 +9,7 @@
 import json
 import logging
 import os
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -16,7 +17,10 @@ import shutil
 import threading
 import tkinter as tk
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from tkinter import ttk, filedialog, messagebox
 from urllib.parse import urlsplit
@@ -134,6 +138,7 @@ class DownloadControl:
         self.running.set()
         self.cancelled = threading.Event()
         self.merging = threading.Event()
+        self.completed = None
 
     def pause(self):
         if not self.cancelled.is_set():
@@ -213,7 +218,8 @@ def download(url, folder, height, report, control=None):
             report(Progress('FFmpeg · Объединение видео и звука…'))
 
     check_space()
-    options = dict(OPTIONS, format=f'bv[height={height}]+ba/b[height={height}]',
+    final_paths = []
+    options = dict(OPTIONS, post_hooks=[final_paths.append], format=f'bv[height={height}]+ba/b[height={height}]',
                    paths={'home': str(folder)}, overwrites=False,
                    continuedl=True, nopart=False, logger=logger,
                    outtmpl=f'%(title).100B [%(id)s] {height}p.%(ext)s',
@@ -237,6 +243,11 @@ def download(url, folder, height, report, control=None):
         except PauseRequested:
             retrying = True
             control.wait(report, last_percent)
+    if final_paths and info.get('__real_download', True):
+        path = Path(final_paths[-1]).absolute()
+        if path.is_file():
+            control.completed = HistoryEntry(info.get('title') or path.stem, url, height, path,
+                                             path.stat().st_size, datetime.now().strftime('%d.%m.%Y %H:%M:%S'))
     if logger.restarted:
         return 'Готово. Сервер не поддержал докачку, поток скачан заново.'
     return 'Готово. Файл в выбранной папке. Существующие файлы сохранены.'
@@ -349,6 +360,193 @@ def save_jobs(path, jobs):
     save_settings(path, {'jobs': [job.record() for job in jobs if job.state != 'Готово']})
 
 
+@dataclass(frozen=True)
+class HistoryEntry:
+    title: str
+    url: str
+    height: int
+    path: Path
+    size: int
+    saved: str
+    key: int = 0
+
+
+class History:
+    """Каждая операция выполняется с отдельным подключением в рабочем потоке."""
+
+    def __init__(self, path):
+        self.path = path
+
+    @contextmanager
+    def connection(self):
+        self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self.path.touch(mode=0o600, exist_ok=True)
+        with closing(sqlite3.connect(self.path, timeout=3)) as db, db:
+            db.execute('''CREATE TABLE IF NOT EXISTS downloads (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL,
+                url TEXT NOT NULL, height INTEGER NOT NULL, path TEXT NOT NULL,
+                size INTEGER NOT NULL, saved TEXT NOT NULL)''')
+            yield db
+
+    def add(self, item):
+        with self.connection() as db:
+            db.execute('INSERT INTO downloads(title,url,height,path,size,saved) VALUES(?,?,?,?,?,?)',
+                       (item.title, item.url, item.height, str(item.path), item.size, item.saved))
+
+    def read(self):
+        with self.connection() as db:
+            rows = db.execute('SELECT title,url,height,path,size,saved,id FROM downloads ORDER BY id DESC')
+            return [HistoryEntry(title, url, height, Path(path), size, saved, key)
+                    for title, url, height, path, size, saved, key in rows]
+
+    def remove(self, key):
+        with self.connection() as db:
+            db.execute('DELETE FROM downloads WHERE id=?', (key,))
+
+    def clear(self):
+        with self.connection() as db:
+            db.execute('DELETE FROM downloads')
+
+
+def play_video(path):
+    if not path.is_absolute() or path.suffix.lower() not in {
+            '.mp4', '.webm', '.mkv', '.mov', '.avi', '.flv', '.m4v', '.ts', '.mpeg', '.mpg', '.3gp'}:
+        raise ValueError('Неизвестный формат видео. Откройте папку с файлом.')
+    if not path.is_file():
+        raise FileNotFoundError(f'Файл перемещён или удалён: {path}')
+    if sys.platform == 'win32':
+        os.startfile(str(path))
+    else:
+        subprocess.run(['open' if sys.platform == 'darwin' else 'xdg-open', str(path)], check=True)
+
+
+class HistoryTab(ttk.Frame):
+    def __init__(self, notebook, owner):
+        super().__init__(notebook, padding=18)
+        self.owner = owner
+        self.storage = History(owner.config.with_name('history.sqlite3'))
+        self.pool = ThreadPoolExecutor(max_workers=1)
+        self.results = deque()
+        self.entries = {}
+        self.search = tk.StringVar()
+        self.details = tk.StringVar()
+        self.columnconfigure(0, weight=1)
+        self.rowconfigure(2, weight=1)
+        ttk.Label(self, text='Поиск по названию').grid(row=0, sticky='w')
+        ttk.Entry(self, textvariable=self.search).grid(row=1, sticky='ew', pady=(4, 12))
+        self.search.trace_add('write', self.render)
+        panel = ttk.Frame(self)
+        panel.grid(row=2, sticky='nsew')
+        self.table = ttk.Treeview(panel, columns=('title', 'date', 'height', 'size'),
+                                  show='headings', selectmode='browse', height=6)
+        scroll = ttk.Scrollbar(panel, command=self.table.yview)
+        scroll.pack(side='right', fill='y')
+        self.table.configure(yscrollcommand=scroll.set)
+        self.table.pack(fill='both', expand=True)
+        for col, name, width in [('title', 'Видео', 220), ('date', 'Дата и время', 155),
+                                 ('height', 'Качество', 90), ('size', 'Размер', 110)]:
+            self.table.heading(col, text=name)
+            self.table.column(col, width=width, stretch=col == 'title')
+        self.table.bind('<<TreeviewSelect>>', self.selection)
+        self.table.bind('<Double-1>', lambda _: self.open_item())
+        self.table.bind('<Return>', lambda _: self.open_item())
+        ttk.Label(self, textvariable=self.details, wraplength=590).grid(row=3, sticky='w', pady=8)
+        self.link = tk.StringVar()
+        ttk.Entry(self, textvariable=self.link, state='readonly').grid(row=4, sticky='ew')
+        actions = ttk.Frame(self)
+        actions.grid(row=5, sticky='ew', pady=(12, 8))
+        self.buttons = []
+        for label, command in [('Открыть видео', self.open_item),
+                               ('Открыть папку', lambda: self.open_item(folder=True)),
+                               ('Скачать снова', self.repeat)]:
+            button = ttk.Button(actions, text=label, command=command)
+            button.pack(side='left', padx=(0, 6))
+            self.buttons.append(button)
+        remove = ttk.Button(actions, text='Удалить запись', command=self.remove)
+        remove.pack(side='right')
+        self.buttons.append(remove)
+        self.clear_button = ttk.Button(self, text='Очистить историю', command=self.clear)
+        self.clear_button.grid(row=6, sticky='e')
+        self.render()
+        if self.storage.path.exists():
+            self.submit()
+
+    def submit(self, operation=None, *args, refresh=True):
+        def worker():
+            try:
+                if operation:
+                    operation(*args)
+                if refresh:
+                    self.results.append(('rows', self.storage.read()))
+            except (OSError, ValueError, sqlite3.Error, subprocess.SubprocessError) as exc:
+                self.results.append(('error', str(exc)))
+        self.pool.submit(worker)
+
+    def poll(self):
+        while self.results:
+            kind, value = self.results.popleft()
+            if kind == 'error':
+                messagebox.showwarning('История', value)
+            else:
+                self.entries = {str(item.key): item for item in value}
+                self.render()
+
+    def selected(self):
+        keys = self.table.selection()
+        return self.entries.get(keys[0]) if keys else None
+
+    def render(self, *_):
+        previous = self.table.selection()
+        self.table.delete(*self.table.get_children())
+        term = self.search.get().strip().casefold()
+        for key, item in self.entries.items():
+            if term in item.title.casefold():
+                self.table.insert('', 'end', iid=key, values=(
+                    item.title, item.saved, f'{item.height}p', format_size(item.size)))
+        if previous and self.table.exists(previous[0]):
+            self.table.selection_set(previous[0])
+        self.clear_button.configure(state='normal' if self.entries else 'disabled')
+        self.selection()
+
+    def selection(self, *_):
+        item = self.selected()
+        for button in self.buttons:
+            button.configure(state='normal' if item else 'disabled')
+        self.link.set(item.url if item else '')
+        self.details.set(str(item.path) if item else f'Записей в списке — {len(self.table.get_children())}')
+
+    def open_item(self, folder=False):
+        item = self.selected()
+        if item:
+            if folder:
+                self.submit(open_folder, item.path.parent, refresh=False)
+            else:
+                self.submit(play_video, item.path, refresh=False)
+
+    def repeat(self):
+        item = self.selected()
+        if not item:
+            return
+        if self.owner.busy:
+            messagebox.showinfo('История', 'Дождитесь завершения активной операции.')
+            return
+        self.master.select(self.owner.download_tab)
+        self.owner.path.set(str(download_directory(str(item.path.parent))))
+        self.owner.url.set(item.url)
+        self.owner.requested_height = item.height
+        self.owner.lookup()
+
+    def remove(self):
+        item = self.selected()
+        if item and messagebox.askyesno('История', 'Удалить запись из истории? Видео останется на диске.'):
+            self.submit(self.storage.remove, item.key)
+
+    def clear(self):
+        if messagebox.askyesno('История', 'Удалить всю историю, включая скрытые поиском записи? '
+                               'Видеофайлы останутся на диске.'):
+            self.submit(self.storage.clear)
+
+
 class Window:
     def __init__(self, root):
         self.root = root
@@ -356,6 +554,7 @@ class Window:
         root.minsize(MIN_WIDTH, MIN_HEIGHT)
         self.config = config_path()
         settings = load_settings(self.config)
+        self.requested_height = None
         self.preferred = settings.get('preferred_resolution')
         if type(self.preferred) is not int or not 0 < self.preferred <= 65535:
             self.preferred = None
@@ -368,8 +567,12 @@ class Window:
         self.active = None
         root.rowconfigure(0, weight=1)
         root.columnconfigure(0, weight=1)
-        box = ttk.Frame(root, padding=20)
-        box.grid(sticky='nsew')
+        self.tabs = ttk.Notebook(root)
+        self.tabs.grid(sticky='nsew')
+        self.download_tab = box = ttk.Frame(self.tabs, padding=(19, 8, 19, 19))
+        self.tabs.add(box, text=' Загрузки ')
+        self.history = HistoryTab(self.tabs, self)
+        self.tabs.add(self.history, text=' История ')
         box.rowconfigure(11, weight=1)
         box.columnconfigure(0, weight=1)
         self.url = tk.StringVar()
@@ -606,6 +809,7 @@ class Window:
     def changed(self, *_):
         if self.delay:
             self.root.after_cancel(self.delay)
+        self.requested_height = None
         self.quality.set('')
         self.quality.configure(values=(), state='disabled')
         self.save.configure(state='disabled')
@@ -682,6 +886,7 @@ class Window:
         threading.Thread(target=worker, daemon=(kind == 'info')).start()
 
     def poll(self):
+        self.history.poll()
         if self.folder_results:
             error = self.folder_results.popleft()
             self.open_button.configure(state='normal')
@@ -715,6 +920,8 @@ class Window:
             self.show_progress(result)
             return
         if kind == 'save':
+            if self.control and self.control.completed:
+                self.history.submit(self.history.storage.add, self.control.completed)
             self.last_folder = self.active.folder if self.active else Path(self.path.get())
             self.open_button.configure(state='normal')
         self.control = None
@@ -729,12 +936,13 @@ class Window:
             self.quality.configure(values=[f'{h}p' for h in heights])
             self.title = title[:140]
             self.quality.configure(state='readonly')
-            if self.preferred is not None and self.preferred not in heights:
+            preferred = self.requested_height or self.preferred
+            if preferred is not None and preferred not in heights:
                 self.quality.set('')
                 self.save.configure(state='disabled')
-                self.status.set(f'{self.preferred}p недоступно. Выберите разрешение.')
+                self.status.set(f'{preferred}p недоступно. Выберите разрешение.')
             else:
-                self.quality.current(heights.index(self.preferred) if self.preferred else 0)
+                self.quality.current(heights.index(preferred) if preferred else 0)
                 self.status.set(self.title)
         elif kind == 'error':
             self.status.set(result[:320] + '\nИсправьте данные или нажмите Enter в поле ссылки для повтора.')
@@ -786,6 +994,7 @@ class Window:
         root.after_cancel(self.poll_id)
         if self.delay:
             root.after_cancel(self.delay)
+        self.history.pool.shutdown(wait=False)
         root.destroy()
 
 
