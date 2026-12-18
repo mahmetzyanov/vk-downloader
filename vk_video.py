@@ -7,7 +7,9 @@
 
 """Загрузка одного открытого ролика VK. Python 3.10+, Tkinter, yt-dlp, FFmpeg."""
 import json
+import logging
 import os
+import subprocess
 import sys
 import tempfile
 import shutil
@@ -118,7 +120,61 @@ def download_progress(data):
     return Progress(stage, percent, ' · '.join(details))
 
 
-def download(url, folder, height, report):
+class Cancelled(Exception):
+    """Пользователь остановил загрузку."""
+
+
+class PauseRequested(Exception):
+    """Выйти из HTTP-загрузчика, чтобы он закрыл .part перед паузой."""
+
+
+class DownloadControl:
+    def __init__(self):
+        self.running = threading.Event()
+        self.running.set()
+        self.cancelled = threading.Event()
+        self.merging = threading.Event()
+
+    def pause(self):
+        if not self.cancelled.is_set():
+            self.running.clear()
+
+    def resume(self):
+        self.running.set()
+
+    def cancel(self):
+        self.cancelled.set()
+        self.running.set()
+
+    def check(self):
+        if self.cancelled.is_set():
+            raise Cancelled()
+
+    def wait(self, report, percent):
+        self.check()
+        report(Progress('На паузе', percent or 0))
+        self.running.wait()
+        self.check()
+        report(Progress('Продолжение загрузки…'))
+
+
+class ResumeLogger(logging.Logger):
+    """yt-dlp сообщает об отказе Range через журнал, а не progress_hooks."""
+
+    def __init__(self):
+        super().__init__('vk-downloader')
+        self.restarted = False
+
+    def debug(self, msg, *args, **kwargs):
+        if '[download] Unable to resume' in msg:
+            self.restarted = True
+
+
+def download(url, folder, height, report, control=None):
+    control = control or DownloadControl()
+    logger = ResumeLogger()
+    last_percent = None
+    retrying = False
     validate(url)
     if not folder.is_dir():
         raise ValueError('Выберите существующую папку.')
@@ -131,27 +187,58 @@ def download(url, folder, height, report):
             raise OSError('Недостаточно места. Освободите место или выберите другой диск.')
 
     def progress(data):
+        nonlocal last_percent
+        control.check()
         if data['status'] == 'downloading':
             check_space()
-            report(download_progress(data))
+            update = download_progress(data)
+            last_percent = update.percent
+            if logger.restarted:
+                update = Progress('Заново · ' + update.stage, update.percent, update.details)
+            report(update)
+            if not control.running.is_set():
+                protocol = (data.get('info_dict') or {}).get('protocol')
+                if protocol in ('http', 'https'):
+                    raise PauseRequested()
+                # Для фрагментированных потоков сохраняем состояние загрузчика.
+                control.wait(report, last_percent)
+            control.check()
         elif data['status'] == 'finished':
             report(Progress('Обработка файла…'))
 
     def postprocess(data):
         if data.get('postprocessor') == 'Merger' and data.get('status') == 'started':
+            control.merging.set()
+            control.check()
             report(Progress('FFmpeg · Объединение видео и звука…'))
 
     check_space()
     options = dict(OPTIONS, format=f'bv[height={height}]+ba/b[height={height}]',
                    paths={'home': str(folder)}, overwrites=False,
+                   continuedl=True, nopart=False, logger=logger,
                    outtmpl=f'%(title).100B [%(id)s] {height}p.%(ext)s',
                    progress_hooks=[progress], postprocessor_hooks=[postprocess])
-    with YoutubeDL(options) as ydl:
-        info = ydl.extract_info(url, download=False)
-        streams = info.get('requested_formats') or [info]
-        size = sum(s.get('filesize') or s.get('filesize_approx') or 0 for s in streams)
-        check_space(size * (2 if len(streams) > 1 else 1))
-        ydl.process_info(info)
+    while True:
+        control.check()
+        try:
+            with YoutubeDL(options) as ydl:
+                info = ydl.extract_info(url, download=False)
+                control.check()
+                streams = info.get('requested_formats') or [info]
+                size = sum(s.get('filesize') or s.get('filesize_approx') or 0 for s in streams)
+                # При продолжении часть объёма уже учтена файловой системой.
+                if retrying:
+                    check_space()
+                else:
+                    check_space(size * (2 if len(streams) > 1 else 1))
+                control.check()
+                ydl.process_info(info)
+            break
+        except PauseRequested:
+            retrying = True
+            control.wait(report, last_percent)
+    if logger.restarted:
+        return 'Готово. Сервер не поддержал докачку, поток скачан заново.'
     return 'Готово. Файл в выбранной папке. Существующие файлы сохранены.'
 
 
@@ -211,6 +298,16 @@ def window_geometry(saved, screen_width, screen_height):
     return f'{w}x{h}+{x}+{y}'
 
 
+def open_folder(folder):
+    if not folder.is_dir():
+        raise FileNotFoundError(f'Папка недоступна: {folder}')
+    if sys.platform == 'win32':
+        os.startfile(str(folder))
+    else:
+        opener = 'open' if sys.platform == 'darwin' else 'xdg-open'
+        subprocess.run([opener, str(folder)], check=True)
+
+
 class Window:
     def __init__(self, root):
         self.root = root
@@ -236,19 +333,37 @@ class Window:
         # Одновременно работает одна задача. Её итог заменяет последнее обновление.
         self.events = deque(maxlen=1)
         self.busy = False
+        self.control = None
+        self.closing = False
+        self.last_folder = None
+        self.folder_results = deque()
         self.delay = None
         ttk.Label(box, text='Ссылка на видео').grid(row=0, sticky='w')
         self.entry = ttk.Entry(box, textvariable=self.url, width=52)
         self.entry.grid(row=1, columnspan=2, sticky='ew', pady=(5, 14))
         self.entry.focus_set()
-        ttk.Label(box, text='Папка сохранения').grid(row=2, sticky='w')
+        folder_row = ttk.Frame(box)
+        folder_row.grid(row=2, columnspan=2, sticky='ew')
+        ttk.Label(folder_row, text='Папка сохранения').pack(side='left')
+        self.open_button = ttk.Button(folder_row, text='Открыть папку с файлом',
+                                      state='disabled', command=self.open_last_folder)
+        self.open_button.pack(side='right')
         ttk.Entry(box, textvariable=self.path, state='readonly').grid(
             row=3, sticky='ew', padx=(0, 10), pady=5)
         self.pick = ttk.Button(box, text='Выбрать…', command=self.choose)
         self.pick.grid(row=3, column=1, sticky='ew')
         ttk.Label(box, text='Разрешение').grid(row=4, sticky='w', pady=(10, 4))
-        self.quality = ttk.Combobox(box, state='disabled', width=15)
-        self.quality.grid(row=5, sticky='w')
+        controls = ttk.Frame(box)
+        controls.grid(row=5, column=0, sticky='ew', padx=(0, 10))
+        self.quality = ttk.Combobox(controls, state='disabled', width=12)
+        self.quality.pack(side='left')
+        self.pause_button = ttk.Button(controls, text='Пауза', width=12, state='disabled',
+                                       command=self.toggle_pause)
+
+        self.cancel_button = ttk.Button(controls, text='Отменить', state='disabled',
+                                        command=self.cancel_download)
+        self.cancel_button.pack(side='right')
+        self.pause_button.pack(side='right', padx=6)
         self.quality.bind('<<ComboboxSelected>>', self.select_quality)
         self.save = ttk.Button(box, text='Скачать', command=self.start)
         self.save.grid(row=5, column=1, sticky='ew')
@@ -265,6 +380,20 @@ class Window:
         root.protocol('WM_DELETE_WINDOW', self.close)
         self.changed()
         self.poll()
+
+    def open_last_folder(self):
+        folder = self.last_folder
+        self.open_button.configure(state='disabled')
+
+        def worker():
+            try:
+                open_folder(folder)
+            except (OSError, subprocess.SubprocessError) as exc:
+                self.folder_results.append(f'Не удалось открыть папку {folder}\n{exc}')
+            else:
+                self.folder_results.append(None)
+
+        threading.Thread(target=worker, daemon=True).start()
 
     def choose(self):
         path = filedialog.askdirectory(initialdir=self.path.get(), mustexist=True)
@@ -305,10 +434,36 @@ class Window:
         self.save.configure(state='normal')
         self.status.set(self.title)
 
+    def toggle_pause(self):
+        if not self.control or self.control.cancelled.is_set() or self.control.merging.is_set():
+            return
+        if self.control.running.is_set():
+            self.control.pause()
+            self.pause_button.configure(text='Продолжить')
+            self.status.set('Приостановка…')
+        else:
+            self.control.resume()
+            self.pause_button.configure(text='Пауза', state='disabled')
+            self.status.set('Продолжение загрузки…')
+
+    def cancel_download(self):
+        ctrl = self.control
+        if ctrl and messagebox.askyesno('Видео VK', 'Отменить загрузку и оставить загруженную часть?'):
+            if self.control is ctrl and not ctrl.merging.is_set():
+                self.stop_download()
+
+    def stop_download(self):
+        self.control.cancel()
+        self.pause_button.configure(state='disabled')
+        self.cancel_button.configure(state='disabled')
+        self.show_progress(Progress('Остановка загрузки…'))
+
     def start(self):
+        self.control = DownloadControl()
+        self.cancel_button.configure(state='normal')
         self.select_quality()
         self.run('save', download, self.url.get().strip(), Path(self.path.get()),
-                 int(self.quality.get()[:-1]), lambda s: self.events.append(('status', s)))
+                 int(self.quality.get()[:-1]), lambda s: self.events.append(('status', s)), self.control)
 
     def run(self, kind, func, *args):
         self.busy = True
@@ -319,21 +474,49 @@ class Window:
         def worker():
             try:
                 self.events.append((kind, func(*args)))
+            except Cancelled:
+                self.events.append(('cancelled', 'Загрузка отменена. Для докачки повторите загрузку в ту же папку.'))
             except Exception as exc:
                 self.events.append(('error', error_message(exc)))
 
-        threading.Thread(target=worker, daemon=True).start()
+        threading.Thread(target=worker, daemon=(kind == 'info')).start()
 
     def poll(self):
+        if self.folder_results:
+            error = self.folder_results.popleft()
+            self.open_button.configure(state='normal')
+            if error:
+                messagebox.showerror('Видео VK', error)
         if self.events:
             kind, result = self.events.popleft()
             self.handle_event(kind, result)
+        if self.closing and not self.busy:
+            self.finish_close()
+            return
         self.poll_id = self.root.after(100, self.poll)
 
     def handle_event(self, kind, result):
         if kind == 'status':
+            if self.control:
+                if self.control.cancelled.is_set():
+                    return
+                if self.control.merging.is_set():
+                    self.cancel_button.configure(state='disabled')
+                    self.pause_button.configure(state='disabled')
+                elif not self.control.running.is_set():
+                    if result.stage != 'На паузе':
+                        return
+                else:
+                    self.pause_button.configure(state='normal' if result.details else 'disabled')
             self.show_progress(result)
             return
+        if kind == 'save':
+            # Пока идёт загрузка, поле папки заблокировано.
+            self.last_folder = Path(self.path.get())
+            self.open_button.configure(state='normal')
+        self.control = None
+        self.pause_button.configure(text='Пауза', state='disabled')
+        self.cancel_button.configure(state='disabled')
         self.show_progress(Progress('', 100 if kind == 'save' else 0))
         self.busy = False
         self.entry.configure(state='normal')
@@ -358,26 +541,36 @@ class Window:
             self.quality.configure(state='readonly')
             self.save.configure(state='normal')
 
-
     def close(self):
-        if not self.busy or messagebox.askyesno('Видео VK', 'Прервать операцию и выйти?'):
-            root = self.root
-            data = {
-                'download_directory': self.path.get(),
-                'preferred_resolution': self.preferred,
-                'window': dict(width=root.winfo_width(), height=root.winfo_height(),
-                               x=root.winfo_x(), y=root.winfo_y()),
-            }
-            try:
-                save_settings(self.config, data)
-            except OSError as exc:
-                messagebox.showwarning('Видео VK', f'Не удалось сохранить настройки. {exc}')
-            root.after_cancel(self.poll_id)
-            if self.delay:
-                root.after_cancel(self.delay)
-            root.destroy()
+        if self.closing:
+            return
+        if self.busy:
+            if not messagebox.askyesno('Видео VK', 'Выйти? Временные файлы останутся в папке. '
+                                       'Если идёт объединение, окно закроется после него.'):
+                return
+            if self.control:
+                self.closing = True
+                if not self.control.merging.is_set():
+                    self.stop_download()
+                return
+        self.finish_close()
 
-
+    def finish_close(self):
+        root = self.root
+        data = {
+            'download_directory': self.path.get(),
+            'preferred_resolution': self.preferred,
+            'window': dict(width=root.winfo_width(), height=root.winfo_height(),
+                           x=root.winfo_x(), y=root.winfo_y()),
+        }
+        try:
+            save_settings(self.config, data)
+        except OSError as exc:
+            messagebox.showwarning('Видео VK', f'Не удалось сохранить настройки. {exc}')
+        root.after_cancel(self.poll_id)
+        if self.delay:
+            root.after_cancel(self.delay)
+        root.destroy()
 if __name__ == '__main__':
     if sys.argv[1:] == ['--check']:
         from yt_dlp.version import __version__
