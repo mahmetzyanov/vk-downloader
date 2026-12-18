@@ -142,3 +142,47 @@ class WindowTests(unittest.TestCase):
                 finally:
                     if win.control:
                         win.control.cancel()
+
+
+class FolderTests(unittest.TestCase):
+    def test_native_opener(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / 'Видео & тест'
+            folder.mkdir()
+            if app.sys.platform == 'win32':
+                with patch.object(os, 'startfile') as start:
+                    app.open_folder(folder)
+                    start.assert_called_once_with(str(folder))
+            else:
+                with patch.object(app.subprocess, 'run') as run:
+                    app.open_folder(folder)
+                    opener = 'open' if app.sys.platform == 'darwin' else 'xdg-open'
+                    run.assert_called_once_with([opener, str(folder)], check=True)
+
+    def test_missing_folder(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(FileNotFoundError):
+                app.open_folder(Path(tmp) / 'missing')
+
+    @unittest.skipUnless(os.environ.get('DISPLAY'), 'Нужен дисплей или Xvfb')
+    def test_last_successful_folder(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, XDG_CONFIG_HOME=tmp):
+            win = app.Window(app.tk.Tk())
+            try:
+                win.root.update()
+                self.assertTrue(win.open_button.instate(['disabled']))
+                win.path.set(tmp)
+                win.handle_event('save', 'Готово')
+                win.path.set(str(Path(tmp) / 'other'))
+                win.handle_event('cancelled', 'Отмена')
+                win.handle_event('error', 'Ошибка')
+                with patch.object(app, 'open_folder') as opener:
+                    win.open_button.invoke()
+                    deadline = time.monotonic() + 3
+                    while win.open_button.instate(['disabled']) and time.monotonic() < deadline:
+                        win.root.update()
+                        time.sleep(0.01)
+                    opener.assert_called_once_with(Path(tmp))
+                    self.assertTrue(win.open_button.instate(['!disabled']))
+            finally:
+                win.close()

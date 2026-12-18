@@ -9,6 +9,7 @@
 import json
 import logging
 import os
+import subprocess
 import sys
 import tempfile
 import shutil
@@ -297,6 +298,16 @@ def window_geometry(saved, screen_width, screen_height):
     return f'{w}x{h}+{x}+{y}'
 
 
+def open_folder(folder):
+    if not folder.is_dir():
+        raise FileNotFoundError(f'Папка недоступна: {folder}')
+    if sys.platform == 'win32':
+        os.startfile(str(folder))
+    else:
+        opener = 'open' if sys.platform == 'darwin' else 'xdg-open'
+        subprocess.run([opener, str(folder)], check=True)
+
+
 class Window:
     def __init__(self, root):
         self.root = root
@@ -324,12 +335,19 @@ class Window:
         self.busy = False
         self.control = None
         self.closing = False
+        self.last_folder = None
+        self.folder_results = deque()
         self.delay = None
         ttk.Label(box, text='Ссылка на видео').grid(row=0, sticky='w')
         self.entry = ttk.Entry(box, textvariable=self.url, width=52)
         self.entry.grid(row=1, columnspan=2, sticky='ew', pady=(5, 14))
         self.entry.focus_set()
-        ttk.Label(box, text='Папка сохранения').grid(row=2, sticky='w')
+        folder_row = ttk.Frame(box)
+        folder_row.grid(row=2, columnspan=2, sticky='ew')
+        ttk.Label(folder_row, text='Папка сохранения').pack(side='left')
+        self.open_button = ttk.Button(folder_row, text='Открыть папку с файлом',
+                                      state='disabled', command=self.open_last_folder)
+        self.open_button.pack(side='right')
         ttk.Entry(box, textvariable=self.path, state='readonly').grid(
             row=3, sticky='ew', padx=(0, 10), pady=5)
         self.pick = ttk.Button(box, text='Выбрать…', command=self.choose)
@@ -362,6 +380,20 @@ class Window:
         root.protocol('WM_DELETE_WINDOW', self.close)
         self.changed()
         self.poll()
+
+    def open_last_folder(self):
+        folder = self.last_folder
+        self.open_button.configure(state='disabled')
+
+        def worker():
+            try:
+                open_folder(folder)
+            except (OSError, subprocess.SubprocessError) as exc:
+                self.folder_results.append(f'Не удалось открыть папку {folder}\n{exc}')
+            else:
+                self.folder_results.append(None)
+
+        threading.Thread(target=worker, daemon=True).start()
 
     def choose(self):
         path = filedialog.askdirectory(initialdir=self.path.get(), mustexist=True)
@@ -450,6 +482,11 @@ class Window:
         threading.Thread(target=worker, daemon=(kind == 'info')).start()
 
     def poll(self):
+        if self.folder_results:
+            error = self.folder_results.popleft()
+            self.open_button.configure(state='normal')
+            if error:
+                messagebox.showerror('Видео VK', error)
         if self.events:
             kind, result = self.events.popleft()
             self.handle_event(kind, result)
@@ -473,6 +510,10 @@ class Window:
                     self.pause_button.configure(state='normal' if result.details else 'disabled')
             self.show_progress(result)
             return
+        if kind == 'save':
+            # Пока идёт загрузка, поле папки заблокировано.
+            self.last_folder = Path(self.path.get())
+            self.open_button.configure(state='normal')
         self.control = None
         self.pause_button.configure(text='Пауза', state='disabled')
         self.cancel_button.configure(state='disabled')
