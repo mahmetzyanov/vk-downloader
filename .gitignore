@@ -1,0 +1,12 @@
+__pycache__/
+*.py[cod]
+.venv/
+.env
+*.log
+*.part
+*.ytdl
+*.mp4
+*.webm
+*.mkv
+*.m4a
+cookies.txt
