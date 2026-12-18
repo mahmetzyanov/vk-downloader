@@ -6,7 +6,10 @@
 # Проверка зависимостей без открытия окна: uv run vk_video.py --check
 
 """Загрузка одного открытого ролика VK. Python 3.10+, Tkinter, yt-dlp, FFmpeg."""
+import json
+import os
 import sys
+import tempfile
 import queue
 import shutil
 import threading
@@ -81,18 +84,83 @@ def download(url, folder, height, report):
     return 'Готово. Файл в выбранной папке. Существующие файлы сохранены.'
 
 
+MIN_WIDTH, MIN_HEIGHT = 550, 300
+
+
+def config_path():
+    base = Path(os.environ.get('XDG_CONFIG_HOME', ''))
+    if not base.is_absolute():
+        base = Path.home() / '.config'
+    return base / 'vk-downloader' / 'config.json'
+
+
+def load_settings(path):
+    try:
+        data = json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError, RecursionError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def save_settings(path, data):
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    tmp = tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=path.parent, delete=False)
+    temp_path = Path(tmp.name)
+    try:
+        with tmp:
+            json.dump(data, tmp, indent=2)
+            tmp.write('\n')
+        temp_path.replace(path)
+    finally:
+        temp_path.unlink(missing_ok=True)
+
+
+def download_directory(saved):
+    if isinstance(saved, str) and '\x00' not in saved:
+        try:
+            folder = Path(saved)
+            if folder.is_absolute() and folder.is_dir() and os.access(folder, os.W_OK | os.X_OK):
+                return folder
+        except (OSError, UnicodeError):
+            pass
+    videos = Path.home() / 'Videos'
+    return videos if videos.is_dir() else Path.home()
+
+
+def window_geometry(saved, screen_width, screen_height):
+    if not isinstance(saved, dict):
+        return None
+    w, h, x, y = (saved.get(key) for key in ('width', 'height', 'x', 'y'))
+    if any(type(v) is not int for v in (w, h, x, y)) or w <= 0 or h <= 0:
+        return None
+    w = min(max(MIN_WIDTH, w), screen_width)
+    h = min(max(MIN_HEIGHT, h), screen_height)
+    x = max(0, min(x, screen_width - w))
+    y = max(0, min(y, screen_height - h))
+    return f'{w}x{h}+{x}+{y}'
+
+
 class Window:
     def __init__(self, root):
         self.root = root
         root.title('Видео VK')
-        root.minsize(550, 300)
+        root.minsize(MIN_WIDTH, MIN_HEIGHT)
+        self.config = config_path()
+        settings = load_settings(self.config)
+        self.preferred = settings.get('preferred_resolution')
+        if type(self.preferred) is not int or not 0 < self.preferred <= 65535:
+            self.preferred = None
+        geometry = window_geometry(settings.get('window'), root.winfo_screenwidth(),
+                                   root.winfo_screenheight())
+        if geometry:
+            root.geometry(geometry)
         root.columnconfigure(0, weight=1)
         box = ttk.Frame(root, padding=20)
         box.grid(sticky='ew')
         box.columnconfigure(0, weight=1)
         self.url = tk.StringVar()
-        videos = Path.home() / 'Videos'
-        self.path = tk.StringVar(value=str(videos if videos.is_dir() else Path.home()))
+        folder = download_directory(settings.get('download_directory'))
+        self.path = tk.StringVar(value=str(folder))
         self.status = tk.StringVar()
         self.events = queue.SimpleQueue()
         self.busy = False
@@ -109,6 +177,7 @@ class Window:
         ttk.Label(box, text='Разрешение').grid(row=4, sticky='w', pady=(10, 4))
         self.quality = ttk.Combobox(box, state='disabled', width=15)
         self.quality.grid(row=5, sticky='w')
+        self.quality.bind('<<ComboboxSelected>>', self.select_quality)
         self.save = ttk.Button(box, text='Скачать', command=self.start)
         self.save.grid(row=5, column=1, sticky='ew')
         ttk.Separator(box).grid(row=6, columnspan=2, sticky='ew', pady=14)
@@ -142,7 +211,13 @@ class Window:
         if url and not self.busy:
             self.run('info', inspect_video, url)
 
+    def select_quality(self, event=None):
+        self.preferred = int(self.quality.get()[:-1])
+        self.save.configure(state='normal')
+        self.status.set(self.title)
+
     def start(self):
+        self.select_quality()
         self.run('save', download, self.url.get().strip(), Path(self.path.get()),
                  int(self.quality.get()[:-1]), lambda s: self.events.put(('status', s)))
 
@@ -172,8 +247,15 @@ class Window:
             if kind == 'info':
                 title, heights = result
                 self.quality.configure(values=[f'{h}p' for h in heights])
-                self.quality.current(0)
-                self.status.set(title[:140])
+                self.title = title[:140]
+                self.quality.configure(state='readonly')
+                if self.preferred is not None and self.preferred not in heights:
+                    self.quality.set('')
+                    self.save.configure(state='disabled')
+                    self.status.set(f'{self.preferred}p недоступно. Выберите разрешение.')
+                else:
+                    self.quality.current(heights.index(self.preferred) if self.preferred else 0)
+                    self.status.set(self.title)
             elif kind == 'error':
                 self.status.set(result[:320] + '\nИсправьте данные или нажмите Enter в поле ссылки для повтора.')
             else:
@@ -181,11 +263,25 @@ class Window:
             if self.quality.get():
                 self.quality.configure(state='readonly')
                 self.save.configure(state='normal')
-        self.root.after(100, self.poll)
+        self.poll_id = self.root.after(100, self.poll)
 
     def close(self):
         if not self.busy or messagebox.askyesno('Видео VK', 'Прервать операцию и выйти?'):
-            self.root.destroy()
+            root = self.root
+            data = {
+                'download_directory': self.path.get(),
+                'preferred_resolution': self.preferred,
+                'window': dict(width=root.winfo_width(), height=root.winfo_height(),
+                               x=root.winfo_x(), y=root.winfo_y()),
+            }
+            try:
+                save_settings(self.config, data)
+            except OSError as exc:
+                messagebox.showwarning('Видео VK', f'Не удалось сохранить настройки. {exc}')
+            root.after_cancel(self.poll_id)
+            if self.delay:
+                root.after_cancel(self.delay)
+            root.destroy()
 
 
 if __name__ == '__main__':
