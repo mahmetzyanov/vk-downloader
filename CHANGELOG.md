@@ -1,6 +1,6 @@
 # История изменений
 
-## 0.1.0 — готовится к выпуску
+## [0.1.0](https://github.com/mahmetzyanov/vk-downloader/releases/tag/v0.1.0) — 18 декабря 2026
 
 Первый выпуск для Linux. Приложение скачивает по одному открытому ролику с vk.com, vk.ru или vkvideo.ru.
 
