@@ -67,9 +67,13 @@ class InterfaceTests(unittest.TestCase):
             self.root.update()
             width = view.winfo_width()
             self.assertIn(value, view.text.get('1.0', 'end-1c'))
-            self.assertLess(view.text.yview()[1], 1)
-            view.text.yview_moveto(1)
-            self.assertAlmostEqual(view.text.yview()[1], 1)
+            # Tk вычисляет долю прокрутки асинхронно. Проверяем видимость
+            # последнего символа до и после прокрутки самого поля.
+            self.assertIsNotNone(view.text.bbox('1.0'))
+            self.assertIsNone(view.text.bbox('end-2c'))
+            view.text.yview_scroll(100, 'pages')
+            self.root.update()
+            self.assertIsNotNone(view.text.bbox('end-2c'))
             if tab == w.download_tab:
                 self.assertGreater(w.table.winfo_height(), 45)
                 self.assertEqual(w.folder_entry.get(), path)
