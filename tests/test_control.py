@@ -84,6 +84,16 @@ class ControlTests(unittest.TestCase):
         self.assertFalse(list(self.folder.glob('*.part')))
         return message
 
+    def test_history_uses_final_file_once(self):
+        ctrl = app.DownloadControl()
+        app.download(URL, self.folder, 720, lambda _: None, ctrl)
+        item = ctrl.completed
+        self.assertEqual(item.path, next(self.folder.glob("*.mp4")))
+        self.assertEqual((item.title, item.url, item.height, item.size), ("test", URL, 720, len(PAYLOAD)))
+        again = app.DownloadControl()
+        app.download(URL, self.folder, 720, lambda _: None, again)
+        self.assertIsNone(again.completed)
+
     def test_pause_resume_http(self):
         self.assertNotIn('заново', self.transfer())
 
