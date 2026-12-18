@@ -1,12 +1,56 @@
+# Python и локальные окружения
 __pycache__/
 *.py[cod]
 .venv/
+venv/
+.uv-cache/
+
+# Сборка и проверки
+build/
+dist/
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+.coverage.*
+htmlcov/
+
+# Локальные настройки и данные авторизации
 .env
-*.log
-*.part
-*.ytdl
-*.mp4
-*.webm
-*.mkv
-*.m4a
+.env.*
+!.env.example
 cookies.txt
+*.cookies.txt
+cookies*.json
+
+# Загруженные видео и аудиодорожки
+/downloads/
+*.mp4
+*.mkv
+*.webm
+*.mov
+*.flv
+*.m4a
+*.aac
+*.opus
+*.mp3
+*.ogg
+
+# Фрагменты и временные файлы yt-dlp и FFmpeg
+*.part
+*.part-Frag*
+*.ytdl
+*.temp.*
+*.info.json
+*.m3u8
+*.ts.part
+*.log
+
+# Редакторы и ОС
+.idea/
+.vscode/
+*.swp
+*~
+.DS_Store
+Thumbs.db
