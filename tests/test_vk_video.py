@@ -115,7 +115,7 @@ class Download(unittest.TestCase):
         self.save()
         hook = app.YoutubeDL.call_args.args[0]['progress_hooks'][0]
         hook(dict(status='downloading', downloaded_bytes=1, total_bytes=4))
-        self.assertIn('25%', self.report.call_args.args[0])
+        self.assertIn('25%', self.report.call_args.args[0].stage)
         self.disk.free = 0
         with self.assertRaises(OSError):
             hook(dict(status='downloading'))
