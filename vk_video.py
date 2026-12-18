@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.10"
-# dependencies = ["yt-dlp"]
+# dependencies = ["yt-dlp", "truststore>=0.10.1; sys_platform == 'win32'"]
 # ///
 # Запуск: uv run vk_video.py
 # Проверка зависимостей без открытия окна: uv run vk_video.py --check
@@ -19,11 +19,28 @@ from pathlib import Path
 from tkinter import ttk, filedialog, messagebox
 from urllib.parse import urlsplit
 
+# Подключаем Windows CryptoAPI до импорта сетевых модулей yt-dlp.
+# При импорте приложения из других программ не меняем глобальный SSL-контекст.
+if __name__ == '__main__' and sys.platform == 'win32':
+    import truststore
+    truststore.inject_into_ssl()
+
 from yt_dlp import YoutubeDL
 from yt_dlp.extractor.vk import VKIE
 
 OPTIONS = dict(quiet=True, noprogress=True, no_warnings=True, noplaylist=True, socket_timeout=20,
                retries=2, fragment_retries=2, nocolor=True)
+if sys.platform == 'win32':
+    OPTIONS['compat_opts'] = {'no-certifi'}
+
+
+def error_message(exc):
+    message = str(exc)
+    if 'CERTIFICATE_VERIFY_FAILED' in message or 'CERT_TRUST_' in message:
+        return ('Не удалось проверить HTTPS-сертификат сервера. Проверьте дату и время '
+                'и откройте ролик в браузере. Если в сети используется HTTPS-прокси, '
+                'обратитесь к администратору.')
+    return message
 
 
 def validate(url):
@@ -303,7 +320,7 @@ class Window:
             try:
                 self.events.append((kind, func(*args)))
             except Exception as exc:
-                self.events.append(('error', str(exc)))
+                self.events.append(('error', error_message(exc)))
 
         threading.Thread(target=worker, daemon=True).start()
 
@@ -366,6 +383,8 @@ if __name__ == '__main__':
         from yt_dlp.version import __version__
         validate('https://vkvideo.ru/video-123_456')
         print(f'Python {sys.version.split()[0]}, Tk {tk.TkVersion}, yt-dlp {__version__}')
+        if sys.platform == 'win32':
+            print('HTTPS: Windows CryptoAPI (truststore)')
         if not shutil.which('ffmpeg'):
             sys.exit('FFmpeg не найден. Установите его через sudo apt install ffmpeg')
         print('FFmpeg найден. Зависимости готовы.')
