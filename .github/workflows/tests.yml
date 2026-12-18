@@ -29,3 +29,5 @@ jobs:
       - uses: astral-sh/setup-uv@v6
       - name: Verify HTTPS with Windows CryptoAPI
         run: uv run --python 3.12 --with yt-dlp --with truststore --with trustme python -m unittest discover -s tests -p test_tls.py -v
+      - name: Verify download controls on Windows
+        run: uv run --python 3.12 --with yt-dlp --with truststore python -m unittest discover -s tests -p test_control.py -v
