@@ -242,7 +242,7 @@ def download(url, folder, height, report, control=None):
     return 'Готово. Файл в выбранной папке. Существующие файлы сохранены.'
 
 
-MIN_WIDTH, MIN_HEIGHT = 550, 350
+MIN_WIDTH, MIN_HEIGHT = 680, 540
 
 
 def config_path():
@@ -308,6 +308,47 @@ def open_folder(folder):
         subprocess.run([opener, str(folder)], check=True)
 
 
+@dataclass(eq=False)
+class Job:
+    url: str
+    title: str
+    folder: Path
+    height: int
+    state: str = 'Ожидает'
+    error: str = ''
+
+    def record(self):
+        state = self.state if self.state in ('Ошибка', 'Отменено') else 'Ожидает'
+        return dict(url=self.url, title=self.title, folder=str(self.folder),
+                    height=self.height, state=state)
+
+
+def load_jobs(path):
+    items = load_settings(path).get('jobs')
+    if not isinstance(items, list):
+        return []
+    jobs = []
+    for item in items:
+        try:
+            url, title, folder, height = (item[k] for k in ('url', 'title', 'folder', 'height'))
+            if not all(isinstance(v, str) and v and '\x00' not in v for v in (url, title, folder)):
+                continue
+            if type(height) is not int or not 0 < height <= 65535 or not Path(folder).is_absolute():
+                continue
+            validate(url)
+            state = item.get('state')
+            if state not in ('Ошибка', 'Отменено'):
+                state = 'Ожидает'
+            jobs.append(Job(url, title, Path(folder), height, state))
+        except (ValueError, TypeError, KeyError):
+            continue
+    return jobs
+
+
+def save_jobs(path, jobs):
+    save_settings(path, {'jobs': [job.record() for job in jobs if job.state != 'Готово']})
+
+
 class Window:
     def __init__(self, root):
         self.root = root
@@ -322,9 +363,14 @@ class Window:
                                    root.winfo_screenheight())
         if geometry:
             root.geometry(geometry)
+        self.queue_path = self.config.with_name('queue.json')
+        self.jobs = load_jobs(self.queue_path)
+        self.active = None
+        root.rowconfigure(0, weight=1)
         root.columnconfigure(0, weight=1)
         box = ttk.Frame(root, padding=20)
-        box.grid(sticky='ew')
+        box.grid(sticky='nsew')
+        box.rowconfigure(11, weight=1)
         box.columnconfigure(0, weight=1)
         self.url = tk.StringVar()
         folder = download_directory(settings.get('download_directory'))
@@ -342,12 +388,7 @@ class Window:
         self.entry = ttk.Entry(box, textvariable=self.url, width=52)
         self.entry.grid(row=1, columnspan=2, sticky='ew', pady=(5, 14))
         self.entry.focus_set()
-        folder_row = ttk.Frame(box)
-        folder_row.grid(row=2, columnspan=2, sticky='ew')
-        ttk.Label(folder_row, text='Папка сохранения').pack(side='left')
-        self.open_button = ttk.Button(folder_row, text='Открыть папку с файлом',
-                                      state='disabled', command=self.open_last_folder)
-        self.open_button.pack(side='right')
+        ttk.Label(box, text='Папка сохранения').grid(row=2, sticky='w')
         ttk.Entry(box, textvariable=self.path, state='readonly').grid(
             row=3, sticky='ew', padx=(0, 10), pady=5)
         self.pick = ttk.Button(box, text='Выбрать…', command=self.choose)
@@ -357,6 +398,8 @@ class Window:
         controls.grid(row=5, column=0, sticky='ew', padx=(0, 10))
         self.quality = ttk.Combobox(controls, state='disabled', width=12)
         self.quality.pack(side='left')
+        self.add_button = ttk.Button(controls, text='Добавить в очередь', command=self.enqueue)
+        self.add_button.pack(side='left', padx=6)
         self.pause_button = ttk.Button(controls, text='Пауза', width=12, state='disabled',
                                        command=self.toggle_pause)
 
@@ -375,11 +418,159 @@ class Window:
         self.details = tk.StringVar()
         ttk.Label(box, textvariable=self.details, wraplength=495).grid(
             row=9, columnspan=2, sticky='w')
+        self.build_queue(box)
         self.url.trace_add('write', self.changed)
         self.entry.bind('<Return>', self.lookup)
         root.protocol('WM_DELETE_WINDOW', self.close)
         self.changed()
         self.poll()
+
+    def build_queue(self, box):
+        toolbar = ttk.Frame(box)
+        toolbar.grid(row=10, columnspan=2, sticky='ew', pady=(12, 6))
+        self.queue_title = tk.StringVar()
+        ttk.Label(toolbar, textvariable=self.queue_title).pack(side='left')
+        self.actions = {}
+        for label, command in [('Удалить', self.remove_job), ('Повторить', self.retry_job),
+                               ('Вниз', lambda: self.move_job(1)),
+                               ('Вверх', lambda: self.move_job(-1))]:
+            button = ttk.Button(toolbar, text=label, command=command)
+            button.pack(side='right', padx=(4, 0))
+            self.actions[label] = button
+
+        panel = ttk.Frame(box)
+        panel.grid(row=11, columnspan=2, sticky='nsew')
+        self.table = ttk.Treeview(panel, columns=('title', 'quality', 'path', 'state'),
+                                  show='headings', height=5, selectmode='browse')
+        scroll = ttk.Scrollbar(panel, command=self.table.yview)
+        scroll.pack(side='right', fill='y')
+        self.table.configure(yscrollcommand=scroll.set)
+        self.table.pack(fill='both', expand=True)
+        for key, name, width, stretch in [('title', 'Видео', 215, True),
+                                          ('quality', 'Качество', 90, False),
+                                          ('path', 'Папка', 165, True),
+                                          ('state', 'Статус', 130, False)]:
+            self.table.heading(key, text=name)
+            self.table.column(key, width=width, stretch=stretch, anchor='w')
+        self.table.bind('<<TreeviewSelect>>', self.queue_buttons)
+        self.table.bind('<Double-1>', self.job_info)
+        self.table.bind('<Return>', self.job_info)
+
+        bottom = ttk.Frame(box)
+        bottom.grid(row=12, columnspan=2, sticky='ew', pady=(12, 0))
+        self.queue_button = ttk.Button(bottom, text='Запустить очередь', command=self.next_job)
+        self.queue_button.pack(side='left')
+        self.open_button = ttk.Button(bottom, text='Открыть папку с файлом',
+                                      state='disabled', command=self.open_last_folder)
+        self.open_button.pack(side='right')
+        self.refresh_queue()
+
+    def selected_job(self):
+        selection = self.table.selection()
+        if selection:
+            return self.jobs[self.table.index(selection[0])]
+        return None
+
+    def queue_buttons(self, event=None):
+        job = self.selected_job()
+        index = self.jobs.index(job) if job else -1
+        allowed = {
+            'Удалить': job is not None and job is not self.active,
+            'Повторить': job and job.state in ('Ошибка', 'Отменено'),
+            'Вверх': index > 0 and job is not self.active and self.jobs[index-1] is not self.active,
+            'Вниз': 0 <= index < len(self.jobs)-1 and job is not self.active
+                    and self.jobs[index+1] is not self.active,
+        }
+        for label, button in self.actions.items():
+            button.configure(state='normal' if allowed[label] else 'disabled')
+        waiting = sum(j.state == 'Ожидает' for j in self.jobs)
+        self.queue_title.set(f'Очередь · ждут {waiting}')
+        self.queue_button.configure(state='normal' if waiting and not self.busy else 'disabled')
+
+    def refresh_queue(self, focus=None):
+        # Сохраняем выделение при смене статуса, не перестраивая остальные строки.
+        ids = {str(id(job)) for job in self.jobs}
+        for key in self.table.get_children():
+            if key not in ids:
+                self.table.delete(key)
+        for index, job in enumerate(self.jobs):
+            key = str(id(job))
+            values = (job.title, f'{job.height}p', str(job.folder), job.state)
+            if self.table.exists(key):
+                self.table.move(key, '', index)
+                self.table.item(key, values=values)
+            else:
+                self.table.insert('', index, iid=key, values=values)
+        if focus:
+            key = str(id(focus))
+            self.table.selection_set(key)
+            self.table.see(key)
+        self.queue_buttons()
+
+    def persist_queue(self):
+        try:
+            save_jobs(self.queue_path, self.jobs)
+        except OSError as exc:
+            messagebox.showwarning('Очередь', f'Не удалось сохранить очередь. {exc}')
+
+    def job_info(self, event):
+        job = self.selected_job()
+        if job:
+            messagebox.showinfo('Задание', f'{job.title}\n{job.height}p · {job.state}\n'
+                                f'{job.folder}\n{job.error}')
+
+    def enqueue(self):
+        if self.busy or not self.quality.get():
+            return
+        self.select_quality()
+        job = Job(self.url.get().strip(), self.title, Path(self.path.get()), self.preferred)
+        self.jobs.append(job)
+        self.refresh_queue(job)
+        self.persist_queue()
+        self.url.set('')
+        self.entry.focus_set()
+        self.status.set('Добавлено. Вставьте следующую ссылку или запустите очередь.')
+
+    def move_job(self, step):
+        job = self.selected_job()
+        if not job or job is self.active:
+            return
+        index = self.jobs.index(job)
+        target = index + step
+        if 0 <= target < len(self.jobs) and self.jobs[target] is not self.active:
+            self.jobs[index], self.jobs[target] = self.jobs[target], job
+            self.refresh_queue(job)
+            self.persist_queue()
+
+    def remove_job(self):
+        job = self.selected_job()
+        if job and job is not self.active:
+            self.jobs.remove(job)
+            self.refresh_queue()
+            self.persist_queue()
+
+    def retry_job(self):
+        job = self.selected_job()
+        if job and job.state in ('Ошибка', 'Отменено'):
+            job.state, job.error = 'Ожидает', ''
+            self.refresh_queue(job)
+            self.persist_queue()
+
+    def next_job(self):
+        if self.busy or self.closing:
+            return
+        self.active = next((j for j in self.jobs if j.state == 'Ожидает'), None)
+        if self.active:
+            self.active.state = 'Загрузка'
+            if self.delay:
+                self.root.after_cancel(self.delay)
+                self.delay = None
+            self.refresh_queue(self.active)
+            self.begin_download(self.active.url, self.active.folder, self.active.height)
+        else:
+            errors = sum(j.state == 'Ошибка' for j in self.jobs)
+            cancelled = sum(j.state == 'Отменено' for j in self.jobs)
+            self.status.set(f'Очередь завершена. Ошибок в списке — {errors}, отменено — {cancelled}.')
 
     def open_last_folder(self):
         folder = self.last_folder
@@ -418,6 +609,7 @@ class Window:
         self.quality.set('')
         self.quality.configure(values=(), state='disabled')
         self.save.configure(state='disabled')
+        self.add_button.configure(state='disabled')
         self.show_progress(Progress('Вставьте ссылку. Список разрешений появится автоматически.', 0))
         self.delay = self.root.after(800, self.lookup)
 
@@ -431,6 +623,7 @@ class Window:
 
     def select_quality(self, event=None):
         self.preferred = int(self.quality.get()[:-1])
+        self.add_button.configure(state='normal')
         self.save.configure(state='normal')
         self.status.set(self.title)
 
@@ -448,7 +641,10 @@ class Window:
 
     def cancel_download(self):
         ctrl = self.control
-        if ctrl and messagebox.askyesno('Видео VK', 'Отменить загрузку и оставить загруженную часть?'):
+        prompt = 'Отменить загрузку и оставить загруженную часть?'
+        if self.active:
+            prompt += ' Очередь перейдёт к следующему заданию.'
+        if ctrl and messagebox.askyesno('Видео VK', prompt):
             if self.control is ctrl and not ctrl.merging.is_set():
                 self.stop_download()
 
@@ -459,16 +655,20 @@ class Window:
         self.show_progress(Progress('Остановка загрузки…'))
 
     def start(self):
+        self.select_quality()
+        self.begin_download(self.url.get().strip(), Path(self.path.get()), self.preferred)
+
+    def begin_download(self, url, folder, height):
         self.control = DownloadControl()
         self.cancel_button.configure(state='normal')
-        self.select_quality()
-        self.run('save', download, self.url.get().strip(), Path(self.path.get()),
-                 int(self.quality.get()[:-1]), lambda s: self.events.append(('status', s)), self.control)
+        self.run('save', download, url, folder, height,
+                 lambda s: self.events.append(('status', s)), self.control)
 
     def run(self, kind, func, *args):
         self.busy = True
         self.show_progress(Progress('Получаю разрешения…' if kind == 'info' else 'Подготовка файла…'))
-        for widget in (self.save, self.entry, self.quality, self.pick):
+        self.queue_buttons()
+        for widget in (self.add_button, self.save, self.entry, self.quality, self.pick):
             widget.configure(state='disabled')
 
         def worker():
@@ -508,11 +708,14 @@ class Window:
                         return
                 else:
                     self.pause_button.configure(state='normal' if result.details else 'disabled')
+            if self.active:
+                self.active.state = ('На паузе' if result.stage == 'На паузе' else
+                                     'Объединение' if self.control.merging.is_set() else 'Загрузка')
+                self.table.set(str(id(self.active)), 'state', self.active.state)
             self.show_progress(result)
             return
         if kind == 'save':
-            # Пока идёт загрузка, поле папки заблокировано.
-            self.last_folder = Path(self.path.get())
+            self.last_folder = self.active.folder if self.active else Path(self.path.get())
             self.open_button.configure(state='normal')
         self.control = None
         self.pause_button.configure(text='Пауза', state='disabled')
@@ -540,6 +743,19 @@ class Window:
         if self.quality.get():
             self.quality.configure(state='readonly')
             self.save.configure(state='normal')
+            self.add_button.configure(state='normal')
+        if self.active:
+            job, self.active = self.active, None
+            job.state = {'save': 'Готово', 'error': 'Ошибка', 'cancelled': 'Отменено'}[kind]
+            if kind == 'error':
+                job.error = result[:500]
+            if self.closing and kind == 'cancelled':
+                job.state = 'Ожидает'
+            self.refresh_queue()
+            self.persist_queue()
+            self.next_job()
+        else:
+            self.queue_buttons()
 
     def close(self):
         if self.closing:
@@ -571,6 +787,8 @@ class Window:
         if self.delay:
             root.after_cancel(self.delay)
         root.destroy()
+
+
 if __name__ == '__main__':
     if sys.argv[1:] == ['--check']:
         from yt_dlp.version import __version__

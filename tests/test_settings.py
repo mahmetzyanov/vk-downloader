@@ -51,7 +51,7 @@ class Settings(unittest.TestCase):
         self.assertIsNone(app.window_geometry({'width': 'invalid'}, 800, 600))
         self.assertIsNone(app.window_geometry([], 800, 600))
         rect = dict(width=3000, height=350, x=-200, y=700)
-        self.assertEqual(app.window_geometry(rect, 800, 600), '800x350+0+250')
+        self.assertEqual(app.window_geometry(rect, 800, 600), '800x540+0+60')
 
     @unittest.skipUnless(os.environ.get('DISPLAY'), 'Нужен дисплей или Xvfb')
     def test_window_restart_and_missing_quality(self):
@@ -72,7 +72,7 @@ class Settings(unittest.TestCase):
                 self.assertFalse(window.busy)
 
         first = app.Window(app.tk.Tk())
-        first.root.geometry('640x400+20+30')
+        first.root.geometry('740x590+20+30')
         first.root.update()
         with patch.object(app.filedialog, 'askdirectory', return_value=str(folder)):
             first.pick.invoke()
@@ -89,7 +89,7 @@ class Settings(unittest.TestCase):
         second = app.Window(app.tk.Tk())
         second.root.update()
         self.assertEqual(second.path.get(), str(folder))
-        self.assertEqual(second.root.geometry().split('+')[0], '640x400')
+        self.assertEqual(second.root.geometry().split('+')[0], '740x590')
         lookup(second, ('Ролик', [1080, 720]))
         self.assertEqual(second.quality.get(), '720p')
         lookup(second, ('Другой ролик', [480]))
