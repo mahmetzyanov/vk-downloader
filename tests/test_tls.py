@@ -23,6 +23,7 @@ class TLS(unittest.TestCase):
         import trustme
         import truststore
         server_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        trustme.CA().issue_cert("127.0.0.1").configure_cert(server_ctx)
 
         self.addCleanup(truststore.extract_from_ssl)
         output = io.StringIO()
@@ -42,7 +43,6 @@ class TLS(unittest.TestCase):
         self.assertTrue(ctx.check_hostname)
         self.assertEqual(ctx.verify_mode, ssl.CERT_REQUIRED)
         with HTTPServer(('127.0.0.1', 0), BaseHTTPRequestHandler) as server:
-            trustme.CA().issue_cert('127.0.0.1').configure_cert(server_ctx)
             server.socket = server_ctx.wrap_socket(server.socket, server_side=True)
             thread = threading.Thread(target=server.serve_forever, daemon=True)
             thread.start()
