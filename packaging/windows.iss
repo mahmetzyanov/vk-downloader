@@ -1,7 +1,7 @@
 ﻿[Setup]
 AppId=mahmetzyanov.vk-downloader
 AppName=VK Downloader
-AppVersion=1.1.0
+AppVersion=1.2.0-rc1
 AppPublisher=VK Downloader
 AppPublisherURL=https://github.com/mahmetzyanov/vk-downloader
 DefaultDirName={localappdata}\Programs\VK Downloader
@@ -11,7 +11,7 @@ MinVersion=10.0
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 OutputDir=..\dist
-OutputBaseFilename=VK-Downloader-1.1.0-win-x64
+OutputBaseFilename=VK-Downloader-1.2.0-rc1-win-x64
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
