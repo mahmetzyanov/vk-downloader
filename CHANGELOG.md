@@ -1,5 +1,11 @@
 # История изменений
 
+## [1.0.0](https://github.com/mahmetzyanov/vk-downloader/releases/tag/v1.0.0) — 19 декабря 2026
+
+- Пакет Debian с иконкой, пунктом меню и командой `vk-downloader`.
+- Компактное окно по `--minimal` и терминальные команды `--list` и `--download`.
+- Запуск через `start.cmd` на Windows 10 и 11 с теми же зависимостями uv.
+
 ## [0.7.0](https://github.com/mahmetzyanov/vk-downloader/releases/tag/v0.7.0) — 19 декабря 2026
 
 - Добавлены горячие клавиши для загрузок, очереди и поиска в истории. Справка открывается по F1.
