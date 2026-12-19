@@ -9,6 +9,11 @@
 import argparse
 import json
 import logging
+import re
+import time
+import webbrowser
+from http.client import HTTPException
+from urllib.request import Request, urlopen
 import os
 import sqlite3
 import subprocess
@@ -588,6 +593,122 @@ class HistoryTab(Frame):
             self.submit(self.storage.clear)
 
 
+VERSION = '1.2.0-rc1'
+REPOSITORY = 'mahmetzyanov/vk-downloader'
+RELEASES = f'https://github.com/{REPOSITORY}/releases'
+LATEST = f'https://api.github.com/repos/{REPOSITORY}/releases/latest'
+
+
+def stable_version(tag):
+    if not isinstance(tag, str) or not re.fullmatch(r'v[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}', tag):
+        raise ValueError('Неверный номер выпуска')
+    return tuple(map(int, tag[1:].split('.')))
+
+
+def update_available(tag):
+    current, _, suffix = VERSION.partition('-')
+    installed = stable_version('v' + current)
+    latest = stable_version(tag)
+    return latest > installed or (latest == installed and bool(suffix))
+
+
+def check_updates():
+    request = Request(LATEST, headers={'User-Agent': f'VK-Downloader/{VERSION}',
+                                       'Accept': 'application/vnd.github+json'})
+    try:
+        with urlopen(request, timeout=8) as response:
+            data = json.loads(response.read(256 * 1024))
+        if not isinstance(data, dict) or data.get('draft') or data.get('prerelease'):
+            raise ValueError
+        tag = data.get('tag_name')
+        stable_version(tag)
+        return tag
+    except (OSError, HTTPException, ValueError, RecursionError) as exc:
+        raise ValueError('Не удалось проверить обновления. Проверьте подключение к GitHub '
+                         'или повторите попытку позже.') from exc
+
+
+def update_message(tag):
+    if update_available(tag):
+        return f'Доступна новая версия {tag}.'
+    return f'Новых версий нет. Последний стабильный выпуск — {tag}.'
+
+
+class UpdatesTab(Frame):
+    def __init__(self, notebook, settings):
+        super().__init__(notebook, padding=20)
+        self.notebook = notebook
+        self.columnconfigure(0, weight=1)
+        self.results = deque()
+        self.auto = tk.BooleanVar(value=settings.get('auto_updates') is True)
+        self.last = settings.get('update_checked_at')
+        self.tag = settings.get('update_tag')
+        self.message = tk.StringVar(value='Проверка ещё не выполнялась.')
+        ttk.Label(self, text=f'VK Downloader  ·  v{VERSION}').grid(sticky='w')
+        ttk.Label(self, textvariable=self.message, wraplength=530).grid(sticky='w', pady=14)
+        self.button = ttk.Button(self, text='Проверить сейчас', command=self.start)
+        self.button.grid(sticky='w')
+        ttk.Button(self, text='Открыть выпуски на GitHub', command=self.open_release).grid(
+            sticky='w', pady=10)
+        ttk.Checkbutton(self, variable=self.auto, command=self.maybe_start,
+                        text='Проверять при запуске не чаще раза в сутки').grid(sticky='w', pady=8)
+        ttk.Label(self, wraplength=520, text='Приложение запрашивает номер версии на GitHub. '
+                  'Ссылки на видео и история не передаются. Скачивание и установка вручную.').grid(sticky='w')
+
+    def maybe_start(self):
+        if not self.auto.get():
+            return
+        try:
+            stable_version(self.tag)
+            if type(self.last) is int and time.time() - 86400 < self.last <= time.time():
+                self.render()
+                return
+        except ValueError:
+            pass
+        self.start()
+
+    def start(self):
+        if self.button.instate(['disabled']):
+            return
+        self.button.configure(state='disabled')
+        self.message.set('Проверяю выпуски на GitHub…')
+        results = self.results
+
+        def worker():
+            try:
+                results.append((check_updates(), None))
+            except ValueError as exc:
+                results.append((None, str(exc)))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def poll(self):
+        if not self.results:
+            return
+        tag, error = self.results.popleft()
+        self.button.configure(state='normal')
+        if error:
+            self.message.set(error)
+            return
+        self.tag, self.last = tag, int(time.time())
+        self.render()
+
+    def render(self):
+        stamp = datetime.fromtimestamp(self.last).strftime('%d.%m.%Y %H:%M')
+        self.message.set(f'{update_message(self.tag)}\nПроверено {stamp}')
+        label = f'Обновления · {self.tag}' if update_available(self.tag) else 'Обновления'
+        self.notebook.tab(self, text=f' {label} ')
+
+    def open_release(self):
+        url = RELEASES
+        try:
+            stable_version(self.tag)
+            url += '/tag/' + self.tag
+        except ValueError:
+            pass
+        threading.Thread(target=webbrowser.open, args=(url,), daemon=True).start()
+
+
 class Window:
     def __init__(self, root, minimal=False):
         self.minimal = minimal
@@ -613,10 +734,14 @@ class Window:
         self.tabs.grid(sticky='nsew')
         self.download_tab = box = ttk.Frame(self.tabs, padding=(19, 8, 19, 19))
         self.tabs.add(box, text=' Загрузки ')
+        self.updates = None
         self.history = None
         if not minimal:
             self.history = HistoryTab(self.tabs, self)
             self.tabs.add(self.history, text=' История ')
+            self.updates = UpdatesTab(self.tabs, settings)
+            self.tabs.add(self.updates, text=' Обновления ')
+            self.updates.maybe_start()
         box.rowconfigure(11, weight=1)
         box.columnconfigure(0, weight=1)
         self.url = tk.StringVar()
@@ -983,6 +1108,7 @@ class Window:
     def poll(self):
         if self.history:
             self.history.poll()
+            self.updates.poll()
         if self.folder_results:
             error = self.folder_results.popleft()
             self.open_button.configure(state='normal')
@@ -1085,6 +1211,8 @@ class Window:
         }
         try:
             if not self.minimal:
+                data.update(auto_updates=self.updates.auto.get(), update_tag=self.updates.tag,
+                            update_checked_at=self.updates.last)
                 save_settings(self.config, data)
         except OSError as exc:
             messagebox.showwarning('Видео VK', f'Не удалось сохранить настройки. {exc}')
@@ -1099,6 +1227,8 @@ class Window:
 def main(argv=None):
     parser = argparse.ArgumentParser(description='Загрузка ролика VK')
     mode = parser.add_mutually_exclusive_group()
+    parser.add_argument('--version', action='version', version=f'VK Downloader v{VERSION}')
+    mode.add_argument('--check-updates', action='store_true', help='проверить выпуски на GitHub')
     mode.add_argument('--check', action='store_true', help='проверить зависимости')
     mode.add_argument('--minimal', action='store_true', help='открыть компактное окно')
     mode.add_argument('--list', metavar='URL', help='показать доступные разрешения')
@@ -1111,6 +1241,15 @@ def main(argv=None):
             parser.error('Для скачивания укажите --height и --folder.')
     elif args.height is not None or args.folder is not None:
         parser.error('--height и --folder используются вместе с --download.')
+    if args.check_updates:
+        try:
+            tag = check_updates()
+        except ValueError as exc:
+            print(exc, file=sys.stderr)
+            return 1
+        print(f'Установлена v{VERSION}.', update_message(tag))
+        print(f'{RELEASES}/tag/{tag}')
+        return 0
     if args.list is not None or args.download is not None:
         try:
             if args.list is not None:
