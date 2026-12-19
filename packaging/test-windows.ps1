@@ -11,10 +11,21 @@ $env:XDG_CONFIG_HOME = Join-Path $env:RUNNER_TEMP 'config'
 if ($LASTEXITCODE) { throw 'CLI failed' }
 $shortcuts = Get-ChildItem ([Environment]::GetFolderPath('Programs') + '\VK Downloader\*.lnk')
 if ($shortcuts.Count -ne 2) { throw 'Missing shortcuts' }
-$shell = New-Object -ComObject WScript.Shell
+# Ask Windows to resolve the actual Unicode Start menu links.
+$seen = @()
 foreach ($link in $shortcuts) {
-    $shortcut = $shell.CreateShortcut($link.FullName)
-    $p = Start-Process $shortcut.TargetPath -ArgumentList $shortcut.Arguments -PassThru
+    Write-Host "Launching $($link.FullName)"
+    Start-Process -FilePath $link.FullName
+    $p = $null
+    for ($i=0; $i -lt 40; $i++) {
+        Start-Sleep -Milliseconds 250
+        $p = Get-Process pythonw -ErrorAction SilentlyContinue | Where-Object Path -eq "$target\runtime\pythonw.exe"
+        if ($p) { break }
+    }
+    if (!$p) {
+        & "$target/runtime/python.exe" -B -c "import tkinter, vk_video; root=tkinter.Tk(); vk_video.Window(root); root.update(); root.destroy()"
+        throw "No installed pythonw process for $link"
+    }
     try {
         for ($i=0; $i -lt 60; $i++) {
             Start-Sleep -Milliseconds 250
@@ -23,12 +34,14 @@ foreach ($link in $shortcuts) {
             if ($p.MainWindowTitle -eq 'Видео VK') { break }
         }
         if ($p.MainWindowTitle -ne 'Видео VK') { throw "No Tk window: $link" }
+        $seen += ($p.CommandLine -match '--minimal')
         if (!$p.CloseMainWindow() -or !$p.WaitForExit(10000)) { throw 'Window did not close' }
         if ($p.ExitCode) { throw 'Application failed' }
     } finally {
         if (!$p.HasExited) { $p.Kill() }
     }
 }
+if (($seen | Select-Object -Unique).Count -ne 2) { throw 'Shortcut modes are identical' }
 $remove = Start-Process "$target/unins000.exe" -ArgumentList '/VERYSILENT /NORESTART' -Wait -PassThru
 if ($remove.ExitCode -or (Test-Path "$target/vk_video.py")) { throw 'Uninstall failed' }
 if (!(Test-Path "$env:XDG_CONFIG_HOME/vk-downloader/config.json")) { throw 'Missing user settings' }

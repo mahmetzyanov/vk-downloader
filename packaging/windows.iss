@@ -1,4 +1,4 @@
-[Setup]
+﻿[Setup]
 AppId=mahmetzyanov.vk-downloader
 AppName=VK Downloader
 AppVersion=1.1.0-rc1
@@ -33,4 +33,12 @@ Name: "{group}\Видео VK — компактное окно"; Filename: "{app
 Name: "{userdesktop}\Видео VK"; Filename: "{app}\runtime\pythonw.exe"; Parameters: "-B ""{app}\vk_video.py"""; WorkingDir: "{app}"; Tasks: desktopicon
 
 [Run]
+Filename: "{localappdata}\Microsoft\WindowsApps\winget.exe"; Parameters: "install --id Gyan.FFmpeg --exact --source winget --scope user"; Description: "Установить FFmpeg через WinGet (потребуется интернет)"; Flags: postinstall unchecked skipifsilent; Check: OfferFFmpeg
 Filename: "{app}\runtime\pythonw.exe"; Parameters: "-B ""{app}\vk_video.py"""; WorkingDir: "{app}"; Description: "Запустить Видео VK"; Flags: postinstall nowait skipifsilent
+
+[Code]
+function OfferFFmpeg: Boolean;
+begin
+  Result := (FileSearch('ffmpeg.exe', GetEnv('PATH')) = '') and
+    FileExists(ExpandConstant('{localappdata}\Microsoft\WindowsApps\winget.exe'));
+end;
