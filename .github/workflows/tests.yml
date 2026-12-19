@@ -52,28 +52,29 @@ jobs:
         run: |
           call start.cmd --help || exit /b 1
           uv run --python 3.12 --with yt-dlp --with truststore python -m unittest discover -s tests -p test_launch.py -v
-  publish-1-0-0:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'mahmetzyanov/vk-downloader' && startsWith(github.event.head_commit.message, 'Release v1.0.0 (#8)')
-    needs: [linux, windows-tls]
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: write
+  windows-installer:
+    runs-on: windows-2025
+    timeout-minutes: 15
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v4
         with:
-          name: vk-downloader-deb
-      - name: Publish tested Debian package
-        env:
-          GH_TOKEN: ${{ github.token }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - uses: astral-sh/setup-uv@v6
+      - name: Build per-user installer
         run: |
-          file=vk-downloader_1.0.0_all.deb
-          test "$(dpkg-deb -f "$file" Version)" = 1.0.0
-          sha256sum "$file" > SHA256SUMS
-          gh release create v1.0.0 "$file" SHA256SUMS --repo "$GITHUB_REPOSITORY" \
-            --target "$GITHUB_SHA" --title 'v1.0.0 — VK Downloader' --notes 'Первый стабильный выпуск.
-
-          В Debian и Ubuntu скачайте пакет .deb и установите его командой `sudo apt install ./vk-downloader_1.0.0_all.deb`. Приложение появится в меню «Видео VK».
-
-          В Windows 10 и 11 распакуйте исходники и откройте start.cmd. Нужны uv, Python 3.11+ с Tkinter и FFmpeg.
-
-          Параметр `--minimal` открывает компактное окно. Команды `--list` и `--download` работают без графической сессии.'
+          if (!(Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup -y --no-progress
+            if ($LASTEXITCODE) { throw 'Cannot install Inno Setup' }
+          }
+          ./packaging/build-windows.ps1
+      - name: Check setup, shortcuts, CLI and uninstaller
+        run: ./packaging/test-windows.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vk-downloader-windows-x64
+          path: dist/*.exe
+          if-no-files-found: error
