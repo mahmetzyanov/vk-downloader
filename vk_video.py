@@ -35,6 +35,14 @@ from urllib.parse import urlsplit
 # Подключаем Windows CryptoAPI до импорта сетевых модулей yt-dlp.
 # При импорте приложения из других программ не меняем глобальный SSL-контекст.
 if __name__ == '__main__' and sys.platform == 'win32':
+    # Перенаправление в файл или CI может использовать кодировку без кириллицы.
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure") and not stream.isatty():
+            stream.reconfigure(encoding="utf-8")
+    if sys.getwindowsversion().major < 10:
+        sys.exit('Для запуска требуется Windows 10 или новее.')
+    if sys.version_info < (3, 11):
+        sys.exit('Для Windows установите Python 3.11 или новее.')
     import truststore
     truststore.inject_into_ssl()
 
@@ -678,18 +686,16 @@ class Window:
         shortcuts = {
             'F2': ('Выбрать папку', self.pick),
             'F5': ('Скачать', self.save),
-            'F6': ('Добавить в очередь', self.add_button),
-            'F7': ('Запустить очередь', getattr(self, 'queue_button', None)),
             'F8': ('Пауза или продолжение', self.pause_button),
             'F9': ('Отменить с подтверждением', self.cancel_button),
             'F10': ('Открыть папку с файлом', self.open_button),
         }
         help_text = 'Ctrl+L — перейти к ссылке\\nEnter — проверить ссылку\\n'
-        if self.minimal:
-            del shortcuts['F6'], shortcuts['F7']
-        else:
+        if not self.minimal:
+            shortcuts['F6'] = ('Добавить в очередь', self.add_button)
+            shortcuts['F7'] = ('Запустить очередь', self.queue_button)
             help_text += 'Ctrl+F — поиск в истории\\nEnter в таблице — открыть строку\\n'
-        help_text += '\\n' + '\\n'.join(f'{key} — {label}' for key, (label, _) in shortcuts.items())
+        help_text += '\\n' + '\\n'.join(f'{key} — {label}' for key, (label, _) in sorted(shortcuts.items(), key=lambda pair: int(pair[0][1:])))
         self.root.bind('<F1>', lambda _: messagebox.showinfo('Горячие клавиши', help_text))
 
         def focus(tab, field):

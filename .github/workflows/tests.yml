@@ -51,4 +51,4 @@ jobs:
         shell: cmd
         run: |
           call start.cmd --help || exit /b 1
-          .venv-win\Scripts\python.exe -m unittest discover -s tests -p test_launch.py -v
+          uv run --python 3.12 --with yt-dlp --with truststore python -m unittest discover -s tests -p test_launch.py -v
