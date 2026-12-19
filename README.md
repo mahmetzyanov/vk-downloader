@@ -29,7 +29,7 @@ Tkinter для этих команд не нужен. Видео скачива�
 
 ### Установщик для Windows x64
 
-Для Windows 10 и 11 доступна тестовая сборка 1.1.0 RC1. В GitHub Actions выберите успешный запуск ветки `feature/windows-installer` и скачайте архив `vk-downloader-windows-x64`. Распакуйте архив и откройте `VK-Downloader-1.1.0-rc1-win-x64.exe`. Сборка без цифровой подписи. Проверьте источник перед запуском.
+Для Windows 10 и 11 скачайте [VK-Downloader-1.1.0-win-x64.exe](https://github.com/mahmetzyanov/vk-downloader/releases/download/v1.1.0/VK-Downloader-1.1.0-win-x64.exe). Установщик без цифровой подписи. Перед запуском сравните результат `Get-FileHash .\VK-Downloader-1.1.0-win-x64.exe` с [SHA256SUMS](https://github.com/mahmetzyanov/vk-downloader/releases/download/v1.1.0/SHA256SUMS).
 
 - Мастер устанавливает приложение для текущего пользователя. Python 3.12, Tkinter, yt-dlp и truststore входят в комплект. Устанавливать Python или uv отдельно не требуется.
 - Для скачивания нужен **FFmpeg** в PATH. Если мастер обнаружит WinGet и не найдёт FFmpeg, на последнем шаге можно отдельно выбрать его установку. При необходимости выполните `winget install --id Gyan.FFmpeg --exact --source winget --scope user` в PowerShell. После установки заново откройте терминал и приложение.
@@ -64,10 +64,10 @@ uv run .\vk_video.py
 
 ## Пакет для Debian и Ubuntu
 
-Для Debian 12+, Ubuntu 24.04+ и совместимых систем с Python 3.11+ скачайте [vk-downloader_1.0.0_all.deb](https://github.com/mahmetzyanov/vk-downloader/releases/download/v1.0.0/vk-downloader_1.0.0_all.deb) и откройте терминал в каталоге с пакетом.
+Для Debian 12+, Ubuntu 24.04+ и совместимых систем с Python 3.11+ скачайте [vk-downloader_1.1.0_all.deb](https://github.com/mahmetzyanov/vk-downloader/releases/download/v1.1.0/vk-downloader_1.1.0_all.deb) и откройте терминал в каталоге с пакетом.
 
 ```bash
-sudo apt install ./vk-downloader_1.0.0_all.deb
+sudo apt install ./vk-downloader_1.1.0_all.deb
 vk-downloader --check
 vk-downloader --minimal
 ```
