@@ -1,6 +1,6 @@
 # История изменений
 
-## 1.0.0 — в разработке
+## [1.0.0](https://github.com/mahmetzyanov/vk-downloader/releases/tag/v1.0.0) — 19 декабря 2026
 
 - Пакет Debian с иконкой, пунктом меню и командой `vk-downloader`.
 - Компактное окно по `--minimal` и терминальные команды `--list` и `--download`.

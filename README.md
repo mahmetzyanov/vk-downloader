@@ -42,10 +42,10 @@ uv run .\vk_video.py
 
 ## Пакет для Debian и Ubuntu
 
-Для Debian 12+, Ubuntu 24.04+ и совместимых систем с Python 3.11+ скачайте архив `vk-downloader-deb` из успешной сборки GitHub Actions, распакуйте его и откройте терминал в каталоге с пакетом.
+Для Debian 12+, Ubuntu 24.04+ и совместимых систем с Python 3.11+ скачайте [vk-downloader_1.0.0_all.deb](https://github.com/mahmetzyanov/vk-downloader/releases/download/v1.0.0/vk-downloader_1.0.0_all.deb) и откройте терминал в каталоге с пакетом.
 
 ```bash
-sudo apt install ./vk-downloader_1.0.0~rc1_all.deb
+sudo apt install ./vk-downloader_1.0.0_all.deb
 vk-downloader --check
 vk-downloader --minimal
 ```
