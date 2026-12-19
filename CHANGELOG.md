@@ -1,5 +1,11 @@
 # История изменений
 
+## [1.1.0](https://github.com/mahmetzyanov/vk-downloader/releases/tag/v1.1.0) — 19 декабря 2026
+
+- Установщик Windows 10 и 11 x64 включает собственный Python, Tkinter и зависимости.
+- Два ярлыка в меню «Пуск» открывают полное и компактное окна. Команды доступны через `vk-downloader.cmd`.
+- В мастере можно отдельно запустить установку FFmpeg через WinGet, если он доступен.
+
 ## [1.0.0](https://github.com/mahmetzyanov/vk-downloader/releases/tag/v1.0.0) — 19 декабря 2026
 
 - Пакет Debian с иконкой, пунктом меню и командой `vk-downloader`.
