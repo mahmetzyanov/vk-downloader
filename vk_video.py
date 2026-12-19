@@ -420,6 +420,30 @@ def play_video(path):
         subprocess.run(['open' if sys.platform == 'darwin' else 'xdg-open', str(path)], check=True)
 
 
+class Readout(ttk.Frame):
+    """Длинный текст можно прокрутить и скопировать, не меняя высоту окна."""
+
+    def __init__(self, parent, variable):
+        super().__init__(parent)
+        self.text = tk.Text(self, height=2, width=1, wrap='word', font='TkDefaultFont',
+                            borderwidth=0, highlightthickness=1, takefocus=True)
+        scroll = ttk.Scrollbar(self, command=self.text.yview)
+        self.text.configure(yscrollcommand=scroll.set)
+        scroll.pack(side='right', fill='y')
+        self.text.pack(fill='both', expand=True)
+
+        def update(*_):
+            self.text.configure(state='normal')
+            self.text.delete('1.0', 'end')
+            self.text.insert('1.0', variable.get())
+            self.text.yview_moveto(0)
+            self.text.configure(state='disabled')
+
+        trace = variable.trace_add('write', update)
+        self.bind('<Destroy>', lambda _: variable.trace_remove('write', trace))
+        update()
+
+
 class HistoryTab(ttk.Frame):
     def __init__(self, notebook, owner):
         super().__init__(notebook, padding=18)
@@ -433,7 +457,8 @@ class HistoryTab(ttk.Frame):
         self.columnconfigure(0, weight=1)
         self.rowconfigure(2, weight=1)
         ttk.Label(self, text='Поиск по названию').grid(row=0, sticky='w')
-        ttk.Entry(self, textvariable=self.search).grid(row=1, sticky='ew', pady=(4, 12))
+        self.search_entry = ttk.Entry(self, textvariable=self.search)
+        self.search_entry.grid(row=1, sticky='ew', pady=(4, 12))
         self.search.trace_add('write', self.render)
         panel = ttk.Frame(self)
         panel.grid(row=2, sticky='nsew')
@@ -450,7 +475,8 @@ class HistoryTab(ttk.Frame):
         self.table.bind('<<TreeviewSelect>>', self.selection)
         self.table.bind('<Double-1>', lambda _: self.open_item())
         self.table.bind('<Return>', lambda _: self.open_item())
-        ttk.Label(self, textvariable=self.details, wraplength=590).grid(row=3, sticky='w', pady=8)
+        self.path_view = Readout(self, self.details)
+        self.path_view.grid(row=3, sticky='ew', pady=8)
         self.link = tk.StringVar()
         ttk.Entry(self, textvariable=self.link, state='readonly').grid(row=4, sticky='ew')
         actions = ttk.Frame(self)
@@ -588,11 +614,13 @@ class Window:
         self.folder_results = deque()
         self.delay = None
         ttk.Label(box, text='Ссылка на видео').grid(row=0, sticky='w')
+        ttk.Label(box, text='F1 · Справка').grid(row=0, column=1, sticky='e')
         self.entry = ttk.Entry(box, textvariable=self.url, width=52)
         self.entry.grid(row=1, columnspan=2, sticky='ew', pady=(5, 14))
         self.entry.focus_set()
         ttk.Label(box, text='Папка сохранения').grid(row=2, sticky='w')
-        ttk.Entry(box, textvariable=self.path, state='readonly').grid(
+        self.folder_entry = ttk.Entry(box, textvariable=self.path, state='readonly')
+        self.folder_entry.grid(
             row=3, sticky='ew', padx=(0, 10), pady=5)
         self.pick = ttk.Button(box, text='Выбрать…', command=self.choose)
         self.pick.grid(row=3, column=1, sticky='ew')
@@ -613,20 +641,59 @@ class Window:
         self.quality.bind('<<ComboboxSelected>>', self.select_quality)
         self.save = ttk.Button(box, text='Скачать', command=self.start)
         self.save.grid(row=5, column=1, sticky='ew')
-        ttk.Separator(box).grid(row=6, columnspan=2, sticky='ew', pady=14)
-        ttk.Label(box, textvariable=self.status, wraplength=495).grid(
-            row=7, columnspan=2, sticky='w')
+        ttk.Separator(box).grid(row=6, columnspan=2, sticky='ew', pady=7)
+        self.status_view = Readout(box, self.status)
+        self.status_view.grid(row=7, columnspan=2, sticky='ew')
         self.bar = ttk.Progressbar(box, maximum=100)
         self.bar.grid(row=8, columnspan=2, sticky='ew', pady=(8, 4))
         self.details = tk.StringVar()
-        ttk.Label(box, textvariable=self.details, wraplength=495).grid(
-            row=9, columnspan=2, sticky='w')
+        details = ttk.Label(box, textvariable=self.details)
+        details.grid(row=9, columnspan=2, sticky='ew')
+        details.bind('<Configure>', lambda e: details.configure(wraplength=max(1, e.width - 4)))
         self.build_queue(box)
         self.url.trace_add('write', self.changed)
         self.entry.bind('<Return>', self.lookup)
+        self.bind_shortcuts()
         root.protocol('WM_DELETE_WINDOW', self.close)
         self.changed()
         self.poll()
+
+    def bind_shortcuts(self):
+        shortcuts = {
+            'F2': ('Выбрать папку', self.pick),
+            'F5': ('Скачать', self.save),
+            'F6': ('Добавить в очередь', self.add_button),
+            'F7': ('Запустить очередь', self.queue_button),
+            'F8': ('Пауза или продолжение', self.pause_button),
+            'F9': ('Отменить с подтверждением', self.cancel_button),
+            'F10': ('Открыть папку с файлом', self.open_button),
+        }
+        help_text = ('Ctrl+L — перейти к ссылке\nCtrl+F — поиск в истории\n'
+                     'Enter — проверить ссылку или открыть выбранную строку\n\n'
+                     'На вкладке «Загрузки»\n' +
+                     '\n'.join(f'{key} — {label}' for key, (label, _) in shortcuts.items()))
+        self.root.bind('<F1>', lambda _: messagebox.showinfo('Горячие клавиши', help_text))
+
+        def focus(tab, field):
+            self.tabs.select(tab)
+            if field.instate(['!disabled']):
+                field.focus_set()
+                field.selection_range(0, 'end')
+            else:
+                tab.focus_set()
+            return 'break'
+
+        def invoke(button):
+            if self.tabs.select() == str(self.download_tab) and button.instate(['!disabled']):
+                button.invoke()
+            return 'break'
+
+        for key, (_, button) in shortcuts.items():
+            self.root.bind(f'<{key}>', lambda _, b=button: invoke(b))
+        for key in ('l', 'Cyrillic_de'):
+            self.root.bind(f'<Control-{key}>', lambda _: focus(self.download_tab, self.entry))
+        for key in ('f', 'Cyrillic_a'):
+            self.root.bind(f'<Control-{key}>', lambda _: focus(self.history, self.history.search_entry))
 
     def build_queue(self, box):
         toolbar = ttk.Frame(box)
@@ -934,7 +1001,7 @@ class Window:
         if kind == 'info':
             title, heights = result
             self.quality.configure(values=[f'{h}p' for h in heights])
-            self.title = title[:140]
+            self.title = title
             self.quality.configure(state='readonly')
             preferred = self.requested_height or self.preferred
             if preferred is not None and preferred not in heights:
@@ -945,7 +1012,7 @@ class Window:
                 self.quality.current(heights.index(preferred) if preferred else 0)
                 self.status.set(self.title)
         elif kind == 'error':
-            self.status.set(result[:320] + '\nИсправьте данные или нажмите Enter в поле ссылки для повтора.')
+            self.status.set(result + '\nИсправьте данные или нажмите Enter в поле ссылки для повтора.')
         else:
             self.status.set(result)
         if self.quality.get():
