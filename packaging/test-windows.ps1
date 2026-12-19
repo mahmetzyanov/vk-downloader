@@ -9,6 +9,9 @@ $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
 $env:XDG_CONFIG_HOME = Join-Path $env:RUNNER_TEMP 'config'
 & "$target/vk-downloader.cmd" --help
 if ($LASTEXITCODE) { throw 'CLI failed' }
+# Reuse the local HTTP fixture to check downloads with the installed runtime.
+& "$target/runtime/python.exe" -B -m unittest discover -s "$PSScriptRoot/../tests" -p test_control.py -v
+if ($LASTEXITCODE) { throw "Installed download tests failed" }
 $shortcuts = Get-ChildItem ([Environment]::GetFolderPath('Programs') + '\VK Downloader\*.lnk')
 if ($shortcuts.Count -ne 2) { throw 'Missing shortcuts' }
 # Ask Windows to resolve the actual Unicode Start menu links.

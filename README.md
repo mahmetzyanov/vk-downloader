@@ -39,13 +39,13 @@ Tkinter для этих команд не нужен. Видео скачива�
 При стандартном пути установки в новом окне PowerShell доступны все параметры командной строки.
 
 ```powershell
-$vk = "$env:LOCALAPPDATA\\Programs\\VK Downloader\\vk-downloader.cmd"
+$vk = "$env:LOCALAPPDATA\Programs\VK Downloader\vk-downloader.cmd"
 & $vk --check
 & $vk --minimal
 & $vk --list "https://vkvideo.ru/video-123_456"
 ```
 
-Для сборки из исходников используйте чистую копию репозитория, PowerShell 7, Python 3.12 x64 с Tkinter, uv и Inno Setup 6. Выполните `.\\packaging\\build-windows.ps1`. Результат появится в `dist`.
+Для сборки из исходников используйте чистую копию репозитория, PowerShell 7, Python 3.12 x64 с Tkinter, uv и Inno Setup 6. Выполните `.\packaging\build-windows.ps1`. Результат появится в `dist`.
 
 ### Запуск из исходников
 
