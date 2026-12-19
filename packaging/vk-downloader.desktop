@@ -1,0 +1,16 @@
+[Desktop Entry]
+Type=Application
+Name=VK Downloader
+Name[ru]=Видео VK
+Comment=Download a public VK video
+Comment[ru]=Скачать открытый ролик VK
+Exec=vk-downloader
+Icon=vk-downloader
+Terminal=false
+Categories=AudioVideo;Video;
+Actions=Minimal;
+
+[Desktop Action Minimal]
+Name=Compact window
+Name[ru]=Компактное окно
+Exec=vk-downloader --minimal

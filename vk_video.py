@@ -6,6 +6,7 @@
 # Проверка зависимостей без открытия окна: uv run vk_video.py --check
 
 """Загрузка одного открытого ролика VK. Python 3.10+, Tkinter, yt-dlp, FFmpeg."""
+import argparse
 import json
 import logging
 import os
@@ -15,14 +16,20 @@ import sys
 import tempfile
 import shutil
 import threading
-import tkinter as tk
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from tkinter import ttk, filedialog, messagebox
+try:
+    import tkinter as tk
+    from tkinter import ttk, filedialog, messagebox
+    Frame = ttk.Frame
+except ImportError:
+    # Терминальный режим не требует пакета python3-tk.
+    tk = None
+    Frame = object
 from urllib.parse import urlsplit
 
 # Подключаем Windows CryptoAPI до импорта сетевых модулей yt-dlp.
@@ -420,7 +427,7 @@ def play_video(path):
         subprocess.run(['open' if sys.platform == 'darwin' else 'xdg-open', str(path)], check=True)
 
 
-class Readout(ttk.Frame):
+class Readout(Frame):
     """Длинный текст можно прокрутить и скопировать, не меняя высоту окна."""
 
     def __init__(self, parent, variable):
@@ -444,7 +451,7 @@ class Readout(ttk.Frame):
         update()
 
 
-class HistoryTab(ttk.Frame):
+class HistoryTab(Frame):
     def __init__(self, notebook, owner):
         super().__init__(notebook, padding=18)
         self.owner = owner
@@ -574,10 +581,11 @@ class HistoryTab(ttk.Frame):
 
 
 class Window:
-    def __init__(self, root):
+    def __init__(self, root, minimal=False):
+        self.minimal = minimal
         self.root = root
         root.title('Видео VK')
-        root.minsize(MIN_WIDTH, MIN_HEIGHT)
+        root.minsize(520 if minimal else MIN_WIDTH, 370 if minimal else MIN_HEIGHT)
         self.config = config_path()
         settings = load_settings(self.config)
         self.requested_height = None
@@ -586,10 +594,10 @@ class Window:
             self.preferred = None
         geometry = window_geometry(settings.get('window'), root.winfo_screenwidth(),
                                    root.winfo_screenheight())
-        if geometry:
+        if geometry and not minimal:
             root.geometry(geometry)
         self.queue_path = self.config.with_name('queue.json')
-        self.jobs = load_jobs(self.queue_path)
+        self.jobs = [] if minimal else load_jobs(self.queue_path)
         self.active = None
         root.rowconfigure(0, weight=1)
         root.columnconfigure(0, weight=1)
@@ -597,8 +605,10 @@ class Window:
         self.tabs.grid(sticky='nsew')
         self.download_tab = box = ttk.Frame(self.tabs, padding=(19, 8, 19, 19))
         self.tabs.add(box, text=' Загрузки ')
-        self.history = HistoryTab(self.tabs, self)
-        self.tabs.add(self.history, text=' История ')
+        self.history = None
+        if not minimal:
+            self.history = HistoryTab(self.tabs, self)
+            self.tabs.add(self.history, text=' История ')
         box.rowconfigure(11, weight=1)
         box.columnconfigure(0, weight=1)
         self.url = tk.StringVar()
@@ -630,7 +640,8 @@ class Window:
         self.quality = ttk.Combobox(controls, state='disabled', width=12)
         self.quality.pack(side='left')
         self.add_button = ttk.Button(controls, text='Добавить в очередь', command=self.enqueue)
-        self.add_button.pack(side='left', padx=6)
+        if not minimal:
+            self.add_button.pack(side='left', padx=6)
         self.pause_button = ttk.Button(controls, text='Пауза', width=12, state='disabled',
                                        command=self.toggle_pause)
 
@@ -650,7 +661,12 @@ class Window:
         details = ttk.Label(box, textvariable=self.details)
         details.grid(row=9, columnspan=2, sticky='ew')
         details.bind('<Configure>', lambda e: details.configure(wraplength=max(1, e.width - 4)))
-        self.build_queue(box)
+        if minimal:
+            self.open_button = ttk.Button(box, text='Открыть папку с файлом', state='disabled',
+                                          command=self.open_last_folder)
+            self.open_button.grid(row=12, columnspan=2, sticky='e', pady=(8, 0))
+        else:
+            self.build_queue(box)
         self.url.trace_add('write', self.changed)
         self.entry.bind('<Return>', self.lookup)
         self.bind_shortcuts()
@@ -663,15 +679,17 @@ class Window:
             'F2': ('Выбрать папку', self.pick),
             'F5': ('Скачать', self.save),
             'F6': ('Добавить в очередь', self.add_button),
-            'F7': ('Запустить очередь', self.queue_button),
+            'F7': ('Запустить очередь', getattr(self, 'queue_button', None)),
             'F8': ('Пауза или продолжение', self.pause_button),
             'F9': ('Отменить с подтверждением', self.cancel_button),
             'F10': ('Открыть папку с файлом', self.open_button),
         }
-        help_text = ('Ctrl+L — перейти к ссылке\nCtrl+F — поиск в истории\n'
-                     'Enter — проверить ссылку или открыть выбранную строку\n\n'
-                     'На вкладке «Загрузки»\n' +
-                     '\n'.join(f'{key} — {label}' for key, (label, _) in shortcuts.items()))
+        help_text = 'Ctrl+L — перейти к ссылке\\nEnter — проверить ссылку\\n'
+        if self.minimal:
+            del shortcuts['F6'], shortcuts['F7']
+        else:
+            help_text += 'Ctrl+F — поиск в истории\\nEnter в таблице — открыть строку\\n'
+        help_text += '\\n' + '\\n'.join(f'{key} — {label}' for key, (label, _) in shortcuts.items())
         self.root.bind('<F1>', lambda _: messagebox.showinfo('Горячие клавиши', help_text))
 
         def focus(tab, field):
@@ -692,6 +710,8 @@ class Window:
             self.root.bind(f'<{key}>', lambda _, b=button: invoke(b))
         for key in ('l', 'Cyrillic_de'):
             self.root.bind(f'<Control-{key}>', lambda _: focus(self.download_tab, self.entry))
+        if self.minimal:
+            return
         for key in ('f', 'Cyrillic_a'):
             self.root.bind(f'<Control-{key}>', lambda _: focus(self.history, self.history.search_entry))
 
@@ -742,6 +762,8 @@ class Window:
         return None
 
     def queue_buttons(self, event=None):
+        if self.minimal:
+            return
         job = self.selected_job()
         index = self.jobs.index(job) if job else -1
         allowed = {
@@ -953,7 +975,8 @@ class Window:
         threading.Thread(target=worker, daemon=(kind == 'info')).start()
 
     def poll(self):
-        self.history.poll()
+        if self.history:
+            self.history.poll()
         if self.folder_results:
             error = self.folder_results.popleft()
             self.open_button.configure(state='normal')
@@ -987,7 +1010,7 @@ class Window:
             self.show_progress(result)
             return
         if kind == 'save':
-            if self.control and self.control.completed:
+            if self.history and self.control and self.control.completed:
                 self.history.submit(self.history.storage.add, self.control.completed)
             self.last_folder = self.active.folder if self.active else Path(self.path.get())
             self.open_button.configure(state='normal')
@@ -1055,27 +1078,69 @@ class Window:
                            x=root.winfo_x(), y=root.winfo_y()),
         }
         try:
-            save_settings(self.config, data)
+            if not self.minimal:
+                save_settings(self.config, data)
         except OSError as exc:
             messagebox.showwarning('Видео VK', f'Не удалось сохранить настройки. {exc}')
         root.after_cancel(self.poll_id)
         if self.delay:
             root.after_cancel(self.delay)
-        self.history.pool.shutdown(wait=False)
+        if self.history:
+            self.history.pool.shutdown(wait=False)
         root.destroy()
 
 
-if __name__ == '__main__':
-    if sys.argv[1:] == ['--check']:
+def main(argv=None):
+    parser = argparse.ArgumentParser(description='Загрузка ролика VK')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--check', action='store_true', help='проверить зависимости')
+    mode.add_argument('--minimal', action='store_true', help='открыть компактное окно')
+    mode.add_argument('--list', metavar='URL', help='показать доступные разрешения')
+    mode.add_argument('--download', metavar='URL', help='скачать без открытия окна')
+    parser.add_argument('--height', type=int, help='высота видео, например 720')
+    parser.add_argument('--folder', type=Path, help='существующая папка для сохранения')
+    args = parser.parse_args(argv)
+    if args.download is not None:
+        if not args.height or args.height < 1 or args.folder is None:
+            parser.error('Для скачивания укажите --height и --folder.')
+    elif args.height is not None or args.folder is not None:
+        parser.error('--height и --folder используются вместе с --download.')
+    if args.list is not None or args.download is not None:
+        try:
+            if args.list is not None:
+                title, heights = inspect_video(args.list)
+                print(title)
+                print(' '.join(f'{h}p' for h in heights))
+            else:
+                control = DownloadControl()
+                result = download(args.download, args.folder.expanduser().absolute(), args.height,
+                                  lambda _: None, control)
+                print(result)
+                if control.completed:
+                    print(control.completed.path)
+            return 0
+        except KeyboardInterrupt:
+            return 130
+        except Exception as exc:
+            print(error_message(exc), file=sys.stderr)
+            return 1
+    if tk is None:
+        sys.exit('Для окна нужен Tkinter. В Debian и Ubuntu установите python3-tk.')
+    if args.check:
         from yt_dlp.version import __version__
         validate('https://vkvideo.ru/video-123_456')
         print(f'Python {sys.version.split()[0]}, Tk {tk.TkVersion}, yt-dlp {__version__}')
         if sys.platform == 'win32':
             print('HTTPS: Windows CryptoAPI (truststore)')
         if not shutil.which('ffmpeg'):
-            sys.exit('FFmpeg не найден. Установите его через sudo apt install ffmpeg')
+            sys.exit('FFmpeg не найден. Добавьте ffmpeg в PATH.')
         print('FFmpeg найден. Зависимости готовы.')
-        sys.exit(0)
+        return 0
     window = tk.Tk()
-    app = Window(window)
+    Window(window, minimal=args.minimal)
     window.mainloop()
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

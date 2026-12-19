@@ -14,11 +14,23 @@ jobs:
       - name: Install Tk and FFmpeg
         run: |
           sudo apt-get update
-          sudo apt-get install -y python3-tk ffmpeg xvfb xauth
+          sudo apt-get install -y python3-tk ffmpeg xvfb xauth desktop-file-utils
       - name: Check dependencies
         run: uv run --python /usr/bin/python3 vk_video.py --check
       - name: Run unit tests
         run: xvfb-run -a uv run --python /usr/bin/python3 --with yt-dlp python -m unittest discover -s tests -v
+      - name: Build and install Debian package
+        run: |
+          desktop-file-validate packaging/vk-downloader.desktop
+          packaging/build-deb.sh
+          sudo apt-get install -y ./dist/*.deb
+          cd /tmp
+          vk-downloader --check
+          vk-downloader --help
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vk-downloader-deb
+          path: dist/*.deb
   windows-tls:
     runs-on: windows-latest
     timeout-minutes: 10
@@ -35,3 +47,8 @@ jobs:
         run: uv run --python 3.12 --with yt-dlp --with truststore python -m unittest discover -s tests -p test_queue.py -v
       - name: Verify download history on Windows
         run: uv run --python 3.12 --with yt-dlp --with truststore python -m unittest discover -s tests -p test_history.py -v
+      - name: Verify Windows launcher and compact window
+        shell: cmd
+        run: |
+          call start.cmd --help || exit /b 1
+          .venv-win\Scripts\python.exe -m unittest discover -s tests -p test_launch.py -v
