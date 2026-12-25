@@ -7,6 +7,7 @@ from unittest.mock import Mock, patch
 import vk_video as app
 
 URL = 'https://vkvideo.ru/video-123_456'
+RUTUBE = 'https://rutube.ru/video/0123456789abcdef0123456789abcdef/'
 MIB = 1024 ** 2
 
 
@@ -18,7 +19,8 @@ class Links(unittest.TestCase):
 
     def test_invalid_urls_never_start_extraction(self):
         with patch.object(app, 'YoutubeDL') as client:
-            for url in ('', 'https://vk.com/', 'https://vk.com.example.org/video-1_2',
+            for url in (RUTUBE + 'extra', RUTUBE.replace('.ru/', '.ru.example.org/'),
+                        'https://rutube.ru/video/123/', 'https://rutube.ru/channel/123/', '', 'https://vk.com/', 'https://vk.com.example.org/video-1_2',
                         'https://vk.ru@example.org/video-1_2', 'file:///video-1_2'):
                 with self.subTest(url=url), self.assertRaises(ValueError):
                     app.inspect_video(url)
@@ -42,6 +44,12 @@ class Video(unittest.TestCase):
                    {'vcodec': 'none', 'acodec': 'none'}]
         self.assertEqual(self.inspect(formats), [1080, 720])
         self.ydl.extract_info.assert_called_once_with(URL, download=False)
+
+    def test_rutube_heights(self):
+        url = RUTUBE + '?t=30'
+        self.ydl.extract_info.return_value = dict(title='Пример', formats=[{'height': 720}])
+        self.assertEqual(app.inspect_video(url), ('Пример', [720]))
+        self.ydl.extract_info.assert_called_once_with(url, download=False)
 
     def test_separate_audio(self):
         self.assertEqual(self.inspect([{'height': 720, 'acodec': 'none'},
@@ -73,6 +81,12 @@ class Download(unittest.TestCase):
 
     def save(self):
         app.download(URL, self.folder, 720, self.report)
+
+    def test_rutube_download(self):
+        app.download(RUTUBE, self.folder, 480, self.report)
+        self.ydl.extract_info.assert_called_once_with(RUTUBE, download=False)
+        self.assertEqual(app.YoutubeDL.call_args.args[0]['format'], 'bv[height=480]+ba/b[height=480]')
+        self.ydl.process_info.assert_called_once_with(self.ydl.extract_info.return_value)
 
     def test_missing_folder(self):
         self.folder /= 'missing'

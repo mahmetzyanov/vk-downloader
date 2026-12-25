@@ -5,7 +5,7 @@
 # Запуск: uv run vk_video.py
 # Проверка зависимостей без открытия окна: uv run vk_video.py --check
 
-"""Загрузка одного открытого ролика VK. Python 3.10+, Tkinter, yt-dlp, FFmpeg."""
+"""Загрузка одного открытого ролика VK или RUTUBE. Python 3.10+, Tkinter, yt-dlp, FFmpeg."""
 import argparse
 import json
 import logging
@@ -47,6 +47,7 @@ if __name__ == '__main__' and sys.platform == 'win32':
     truststore.inject_into_ssl()
 
 from yt_dlp import YoutubeDL
+from yt_dlp.extractor.rutube import RutubeIE
 from yt_dlp.extractor.vk import VKIE
 
 OPTIONS = dict(quiet=True, noprogress=True, no_warnings=True, noplaylist=True, socket_timeout=20,
@@ -66,10 +67,14 @@ def error_message(exc):
 
 def validate(url):
     parts = urlsplit(url)
-    hosts = ('vk.ru', 'vk.com', 'vkvideo.ru')
-    if (parts.hostname not in hosts and
-            parts.hostname not in ['m.' + h for h in hosts]) or not VKIE.suitable(url):
-        raise ValueError('Вставьте прямую ссылку на ролик с vk.com, vk.ru или vkvideo.ru.')
+    if parts.hostname == 'rutube.ru':
+        video_id = parts.path.removeprefix('/video/').removesuffix('/')
+        if parts.path.startswith('/video/') and len(video_id) == 32 and RutubeIE.suitable(url):
+            return
+    elif parts.hostname in ('vk.ru', 'vk.com', 'vkvideo.ru', 'm.vk.ru', 'm.vk.com', 'm.vkvideo.ru'):
+        if VKIE.suitable(url):
+            return
+    raise ValueError('Вставьте прямую ссылку на ролик с vk.com, vk.ru, vkvideo.ru или rutube.ru.')
 
 
 def inspect_video(url):
@@ -84,7 +89,7 @@ def inspect_video(url):
                       and (audio or f.get('acodec') != 'none')}, reverse=True)
     if not heights or info.get('is_live'):
         raise ValueError('Нет доступных разрешений для скачивания этого ролика.')
-    return info.get('title') or 'Видео VK', heights
+    return info.get('title') or 'Видео', heights
 
 
 @dataclass(frozen=True)
@@ -592,7 +597,7 @@ class Window:
     def __init__(self, root, minimal=False):
         self.minimal = minimal
         self.root = root
-        root.title('Видео VK')
+        root.title('Видео VK и RUTUBE')
         root.minsize(520 if minimal else MIN_WIDTH, 370 if minimal else MIN_HEIGHT)
         self.config = config_path()
         settings = load_settings(self.config)
@@ -631,7 +636,7 @@ class Window:
         self.last_folder = None
         self.folder_results = deque()
         self.delay = None
-        ttk.Label(box, text='Ссылка на видео').grid(row=0, sticky='w')
+        ttk.Label(box, text='Ссылка на видео VK или RUTUBE').grid(row=0, sticky='w')
         ttk.Label(box, text='F1 · Справка').grid(row=0, column=1, sticky='e')
         self.entry = ttk.Entry(box, textvariable=self.url, width=52)
         self.entry.grid(row=1, columnspan=2, sticky='ew', pady=(5, 14))
@@ -943,7 +948,7 @@ class Window:
         prompt = 'Отменить загрузку и оставить загруженную часть?'
         if self.active:
             prompt += ' Очередь перейдёт к следующему заданию.'
-        if ctrl and messagebox.askyesno('Видео VK', prompt):
+        if ctrl and messagebox.askyesno('Видео VK и RUTUBE', prompt):
             if self.control is ctrl and not ctrl.merging.is_set():
                 self.stop_download()
 
@@ -987,7 +992,7 @@ class Window:
             error = self.folder_results.popleft()
             self.open_button.configure(state='normal')
             if error:
-                messagebox.showerror('Видео VK', error)
+                messagebox.showerror('Видео VK и RUTUBE', error)
         if self.events:
             kind, result = self.events.popleft()
             self.handle_event(kind, result)
@@ -1065,7 +1070,7 @@ class Window:
         if self.closing:
             return
         if self.busy:
-            if not messagebox.askyesno('Видео VK', 'Выйти? Временные файлы останутся в папке. '
+            if not messagebox.askyesno('Видео VK и RUTUBE', 'Выйти? Временные файлы останутся в папке. '
                                        'Если идёт объединение, окно закроется после него.'):
                 return
             if self.control:
@@ -1087,7 +1092,7 @@ class Window:
             if not self.minimal:
                 save_settings(self.config, data)
         except OSError as exc:
-            messagebox.showwarning('Видео VK', f'Не удалось сохранить настройки. {exc}')
+            messagebox.showwarning('Видео VK и RUTUBE', f'Не удалось сохранить настройки. {exc}')
         root.after_cancel(self.poll_id)
         if self.delay:
             root.after_cancel(self.delay)
@@ -1097,7 +1102,7 @@ class Window:
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description='Загрузка ролика VK')
+    parser = argparse.ArgumentParser(description='Загрузка ролика VK или RUTUBE')
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--check', action='store_true', help='проверить зависимости')
     mode.add_argument('--minimal', action='store_true', help='открыть компактное окно')
