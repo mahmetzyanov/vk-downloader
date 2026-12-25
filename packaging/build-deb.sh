@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")/.."
-version=${1:-1.0.0}
+version=${1:-1.2.0~rc1}
 dpkg --validate-version "$version"
 root=$(mktemp -d)
 trap 'rm -rf "$root"' EXIT
