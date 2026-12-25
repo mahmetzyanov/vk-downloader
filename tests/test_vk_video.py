@@ -51,6 +51,13 @@ class Video(unittest.TestCase):
         self.assertEqual(app.inspect_video(url), ('Пример', [720]))
         self.ydl.extract_info.assert_called_once_with(url, download=False)
 
+    def test_silent_rutube(self):
+        formats = [{'height': h, 'acodec': 'none'} for h in (720, 1080, 720)]
+        self.ydl.extract_info.return_value = dict(formats=formats)
+        self.assertEqual(app.inspect_video(RUTUBE)[1], [1080, 720])
+        formats.append({'height': 360, 'acodec': 'aac'})
+        self.assertEqual(app.inspect_video(RUTUBE)[1], [360])
+
     def test_separate_audio(self):
         self.assertEqual(self.inspect([{'height': 720, 'acodec': 'none'},
                                        {'vcodec': 'none', 'acodec': 'aac'}]), [720])
@@ -83,10 +90,19 @@ class Download(unittest.TestCase):
         app.download(URL, self.folder, 720, self.report)
 
     def test_rutube_download(self):
+        video = {'height': 480, 'acodec': 'none'}
+        self.ydl.extract_info.return_value = dict(video, formats=[video])
         app.download(RUTUBE, self.folder, 480, self.report)
         self.ydl.extract_info.assert_called_once_with(RUTUBE, download=False)
-        self.assertEqual(app.YoutubeDL.call_args.args[0]['format'], 'bv[height=480]+ba/b[height=480]')
+        self.assertEqual(app.YoutubeDL.call_args.args[0]['format'], 'bv[height=480]+ba/b[height=480]/bv[height=480]')
         self.ydl.process_info.assert_called_once_with(self.ydl.extract_info.return_value)
+
+    def test_rutube_never_drops_available_audio(self):
+        video = {'height': 720, 'acodec': 'none'}
+        self.ydl.extract_info.return_value = dict(video, formats=[video, {'height': 360, 'acodec': 'aac'}])
+        with self.assertRaisesRegex(ValueError, 'звук'):
+            app.download(RUTUBE, self.folder, 720, self.report)
+        self.ydl.process_info.assert_not_called()
 
     def test_missing_folder(self):
         self.folder /= 'missing'
