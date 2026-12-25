@@ -611,7 +611,7 @@ class HistoryTab(Frame):
             self.submit(self.storage.clear)
 
 
-VERSION = '1.2.0'
+VERSION = '1.2.1'
 REPOSITORY = 'mahmetzyanov/vk-downloader'
 RELEASES = f'https://github.com/{REPOSITORY}/releases'
 LATEST = f'https://api.github.com/repos/{REPOSITORY}/releases/latest'
