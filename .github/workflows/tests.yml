@@ -86,8 +86,8 @@ jobs:
             dist/*.exe
             dist/SHA256SUMS
           if-no-files-found: error
-  publish-1-2-0:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'mahmetzyanov/vk-downloader' && startsWith(github.event.head_commit.message, 'Release v1.2.0 (#')
+  publish-1-2-1:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'mahmetzyanov/vk-downloader' && startsWith(github.event.head_commit.message, 'Release v1.2.1 (#')
     needs: [linux, windows-tls, windows-installer]
     runs-on: ubuntu-24.04
     permissions:
@@ -103,16 +103,16 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          deb=vk-downloader_1.2.0_all.deb
-          exe=VK-Downloader-1.2.0-win-x64.exe
-          test "$(dpkg-deb -f "$deb" Version)" = 1.2.0
+          deb=vk-downloader_1.2.1_all.deb
+          exe=VK-Downloader-1.2.1-win-x64.exe
+          test "$(dpkg-deb -f "$deb" Version)" = 1.2.1
           sha256sum -c SHA256SUMS
           sha256sum "$deb" "$exe" > SHA256SUMS
-          gh release create v1.2.0 "$deb" "$exe" SHA256SUMS --repo "$GITHUB_REPOSITORY" \
-            --target "$GITHUB_SHA" --title 'v1.2.0 — Поддержка RUTUBE и проверка обновлений' --notes 'Теперь можно скачать открытый ролик RUTUBE в выбранном разрешении. Проверить наличие новой версии можно на вкладке «Обновления» или командой `--check-updates`.
+          gh release create v1.2.1 "$deb" "$exe" SHA256SUMS --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" --title 'v1.2.1 — Загрузка роликов RUTUBE без звука' --notes 'Исправлен пустой список разрешений у роликов RUTUBE без аудиодорожки. Такие ролики можно скачать в выбранном разрешении. Если звук доступен, приложение не заменит вариант со звуком на видео без звука.
 
           В Windows 10 и 11 x64 откройте установщик .exe. Python и uv отдельно не нужны. В меню «Пуск» появятся полное и компактное окна. Для скачивания нужен FFmpeg. При наличии WinGet его можно установить из мастера.
 
-          В Debian и Ubuntu выполните `sudo apt install ./vk-downloader_1.2.0_all.deb` в каталоге с пакетом.
+          В Debian и Ubuntu выполните `sudo apt install ./vk-downloader_1.2.1_all.deb` в каталоге с пакетом.
 
           Установщик Windows без цифровой подписи. Контрольные суммы обоих файлов доступны в SHA256SUMS.'
