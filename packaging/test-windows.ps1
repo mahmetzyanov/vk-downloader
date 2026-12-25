@@ -34,9 +34,9 @@ foreach ($link in $shortcuts) {
             Start-Sleep -Milliseconds 250
             $p.Refresh()
             if ($p.HasExited) { throw "Window closed: $link" }
-            if ($p.MainWindowTitle -eq 'Видео VK') { break }
+            if ($p.MainWindowTitle -eq 'Видео VK и RUTUBE') { break }
         }
-        if ($p.MainWindowTitle -ne 'Видео VK') { throw "No Tk window: $link" }
+        if ($p.MainWindowTitle -ne 'Видео VK и RUTUBE') { throw "No Tk window: $link" }
         $seen += ($p.CommandLine -match '--minimal')
         if (!$p.CloseMainWindow() -or !$p.WaitForExit(10000)) { throw 'Window did not close' }
         if ($p.ExitCode) { throw 'Application failed' }
