@@ -82,6 +82,11 @@ def validate(url):
     raise ValueError('Вставьте прямую ссылку на ролик с vk.com, vk.ru, vkvideo.ru или rutube.ru.')
 
 
+def silent_rutube(url, formats):
+    return (urlsplit(url).hostname == 'rutube.ru' and bool(formats)
+            and all(f.get('acodec') == 'none' for f in formats))
+
+
 def inspect_video(url):
     validate(url)
     with YoutubeDL(OPTIONS) as ydl:
@@ -89,9 +94,10 @@ def inspect_video(url):
     formats = info.get('formats') or [info]
     audio = any(f.get('vcodec') == 'none' and f.get('acodec') != 'none'
                 for f in formats)
+    silent = silent_rutube(url, formats)
     heights = sorted({int(f['height']) for f in formats if f.get('height')
                       and f.get('vcodec') != 'none' and not f.get('has_drm')
-                      and (audio or f.get('acodec') != 'none')}, reverse=True)
+                      and (silent or audio or f.get('acodec') != 'none')}, reverse=True)
     if not heights or info.get('is_live'):
         raise ValueError('Нет доступных разрешений для скачивания этого ролика.')
     return info.get('title') or 'Видео', heights
@@ -244,7 +250,10 @@ def download(url, folder, height, report, control=None):
 
     check_space()
     final_paths = []
-    options = dict(OPTIONS, post_hooks=[final_paths.append], format=f'bv[height={height}]+ba/b[height={height}]',
+    selector = f'bv[height={height}]+ba/b[height={height}]'
+    if urlsplit(url).hostname == 'rutube.ru':
+        selector += f'/bv[height={height}]'
+    options = dict(OPTIONS, post_hooks=[final_paths.append], format=selector,
                    paths={'home': str(folder)}, overwrites=False,
                    continuedl=True, nopart=False, logger=logger,
                    outtmpl=f'%(title).100B [%(id)s] {height}p.%(ext)s',
@@ -256,6 +265,10 @@ def download(url, folder, height, report, control=None):
                 info = ydl.extract_info(url, download=False)
                 control.check()
                 streams = info.get('requested_formats') or [info]
+                if (len(streams) == 1 and streams[0].get('acodec') == 'none'
+                        and urlsplit(url).hostname == 'rutube.ru'
+                        and not silent_rutube(url, info.get('formats'))):
+                    raise ValueError('Для выбранного разрешения недоступен звук. Обновите список разрешений.')
                 size = sum(s.get('filesize') or s.get('filesize_approx') or 0 for s in streams)
                 # При продолжении часть объёма уже учтена файловой системой.
                 if retrying:
