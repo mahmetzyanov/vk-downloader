@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")/.."
-version=${1:-1.2.0~rc1}
+version=${1:-1.2.0}
 dpkg --validate-version "$version"
 root=$(mktemp -d)
 trap 'rm -rf "$root"' EXIT
@@ -17,7 +17,7 @@ Depends: python3 (>= 3.11), python3-tk, ffmpeg, xdg-utils, ca-certificates
 Section: video
 Priority: optional
 Homepage: https://github.com/mahmetzyanov/vk-downloader
-Description: Download public VK videos with Tk or the command line
+Description: Download public VK and RUTUBE videos with Tk or the command line
 EOF
 uv pip install --link-mode=copy --target "$app" --python /usr/bin/python3 --no-deps --only-binary :all: 'yt-dlp==2026.12.12'
 rm -rf "$app/bin" "$app/share" "$app/.lock"

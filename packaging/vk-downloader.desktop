@@ -2,8 +2,8 @@
 Type=Application
 Name=VK Downloader
 Name[ru]=Видео VK
-Comment=Download a public VK video
-Comment[ru]=Скачать открытый ролик VK
+Comment=Download a public VK or RUTUBE video
+Comment[ru]=Скачать открытый ролик VK или RUTUBE
 Exec=vk-downloader
 Icon=vk-downloader
 Terminal=false
